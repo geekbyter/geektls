@@ -4,17 +4,17 @@ package engine
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"io"
 	"net/url"
 	"strings"
 	"time"
 
-	utls "github.com/refraction-networking/utls"
+	utls "github.com/geekbyter/geektls/core/third_party/utls-refraction"
 
 	fhttp "github.com/geekbyter/geektls/core/third_party/fhttp"
 	"github.com/geekbyter/geektls/core/third_party/quic-go-utls/http3"
+	"github.com/quic-go/qpack"
 
 	h3core "github.com/geekbyter/geektls/core/h3"
 )
@@ -73,29 +73,25 @@ func (s *Session) doH3(req *Request, headers [][2]string) (*Response, error) {
 	if req.Body != nil {
 		body = bytes.NewReader(req.Body)
 	}
+	freq, err := fhttp.NewRequest(req.Method, req.URL, body)
+	if err != nil {
+		return nil, err
+	}
 	headers = s.orderForWire(headers) // G9：头序策略（random 档在这里打乱）
-	deadline := s.requestDeadline(req)
-	resp, err := roundTripWithHeaderTimeout(func(ctx context.Context) (*fhttp.Response, error) {
-		freq, ferr := fhttp.NewRequestWithContext(ctx, req.Method, req.URL, body)
-		if ferr != nil {
-			return nil, ferr
-		}
-		order := make([]string, 0, len(headers))
-		seen := make(map[string]struct{}, len(headers))
-		for _, kv := range headers {
-			// 使用 Add 保留同名多值头；order 按小写键首次出现位置去重，与 H2 路径对齐。
-			freq.Header.Add(kv[0], kv[1])
-			low := strings.ToLower(kv[0])
-			if _, ok := seen[low]; !ok {
-				seen[low] = struct{}{}
-				order = append(order, low)
-			}
-		}
-		if len(order) > 0 {
-			freq.Header[fhttp.HeaderOrderKey] = order
-		}
-		return tr.RoundTrip(freq)
-	}, deadline)
+	order := make([]string, 0, len(headers))
+	for _, kv := range headers {
+		freq.Header.Set(kv[0], kv[1])
+		order = append(order, kv[0])
+	}
+	if len(order) > 0 {
+		freq.Header[fhttp.HeaderOrderKey] = order
+	}
+	// 响应头顺序保留：把 Sink 放进请求 Context，quic-go fork 解析完响应头后回填
+	//（见 respheaderorder.go 与 quic-go-utls/http3/headers.go 的 HeaderOrderSink）。
+	ctx, sink := http3.WithHeaderOrderSink(freq.Context())
+	freq = freq.WithContext(ctx)
+
+	resp, err := tr.RoundTrip(freq)
 	if err != nil {
 		if !shared {
 			tr.Close()
@@ -122,12 +118,22 @@ func (s *Session) doH3(req *Request, headers [][2]string) (*Response, error) {
 			tr.Close()
 		}}
 	}
-	for name, vals := range resp.Header {
-		for _, v := range vals {
-			out.Headers = append(out.Headers, [2]string{name, v})
-		}
-	}
+	// 服务端原始头序（H3 线上为小写名；跳过 :status 等伪头）；Sink 未回填时回落到
+	// 确定次序的 map 结果。
+	out.Headers = orderedOrFallback(headersFromH3Fields(sink.Fields), resp.Header)
 	return out, nil
+}
+
+// headersFromH3Fields 把 quic-go 解出的有序响应头字段构建成头切片（跳过伪头）。
+func headersFromH3Fields(fields []qpack.HeaderField) [][2]string {
+	var out [][2]string
+	for _, hf := range fields {
+		if hf.IsPseudo() {
+			continue
+		}
+		out = append(out, [2]string{hf.Name, hf.Value})
+	}
+	return out
 }
 
 // sharedH3Transport 懒建并返回 Session 级共享 H3 transport（并发安全）。

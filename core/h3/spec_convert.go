@@ -11,7 +11,7 @@ import (
 	"fmt"
 
 	utlsb "github.com/geekbyter/geektls/core/third_party/utls-bogdanfinn"
-	utls "github.com/refraction-networking/utls"
+	utls "github.com/geekbyter/geektls/core/third_party/utls-refraction"
 )
 
 // SpecToBogdan 转换 ClientHelloSpec。

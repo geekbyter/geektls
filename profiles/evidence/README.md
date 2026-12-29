@@ -44,7 +44,7 @@
   `grease_random`（两者都保留浏览器「每连接重随机化」行为）；`sig_algs` 的 GREASE 位
   由 compile 在编译期取值——uTLS 不做该处的握手期替换（见 07 文档 G12）。
 - `extension_permutation`：Chrome/Edge 置 true（逐连接洗牌），Firefox/Safari 不洗牌。
-- `hpack_strategy`（T-HPACK，2026-09-29 铺开，2026-09-29 补齐 Safari 9.1.3，250/364 条）：按族/平台映射写入——
+- `hpack_strategy`（T-HPACK，2026-09-29 铺开，2026-09-29 补齐 Safari 9.1.3，255/400 条）：按族/平台映射写入——
   chrome/edge 与**栈归属明确**的 Chromium 系（opera/yabrowser）→ `chrome`；firefox → `firefox`；
   safari 与**所有 iOS 预设**（iOS 上任何浏览器都是 WebKit）→ `safari`。
   工具族（curl/okhttp/charles/fiddler/reqable/powershell/ie/postman）与无法确认栈归属的

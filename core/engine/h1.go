@@ -9,19 +9,17 @@ package engine
 // 未读干净即 Close = 连接作废（协议流不可信，与浏览器/Go 一致）。
 
 import (
-	"bufio"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync/atomic"
-	"time"
 
 	"github.com/geekbyter/geektls/core/profiles"
 )
 
-func (s *Session) doH1(e *poolEntry, req *Request, u *url.URL, headers [][2]string, deadline time.Time) (*Response, error) {
+func (s *Session) doH1(e *poolEntry, req *Request, u *url.URL, headers [][2]string) (*Response, error) {
 	path := u.RequestURI()
 	if path == "" {
 		path = "/"
@@ -46,12 +44,6 @@ func (s *Session) doH1(e *poolEntry, req *Request, u *url.URL, headers [][2]stri
 	}
 	w.WriteString("\r\n")
 
-	if !deadline.IsZero() {
-		// 覆盖请求写出到响应头读完的整段等待，避免服务端挂死响应头导致永久阻塞。
-		if err := e.tc.uconn.SetDeadline(deadline); err != nil {
-			return nil, fmt.Errorf("engine: h1 set deadline: %w", err)
-		}
-	}
 	if _, err := io.WriteString(e.tc.uconn, w.String()); err != nil {
 		return nil, fmt.Errorf("engine: h1 write headers: %w", err)
 	}
@@ -61,23 +53,12 @@ func (s *Session) doH1(e *poolEntry, req *Request, u *url.URL, headers [][2]stri
 		}
 	}
 
-	br := e.br
-	if br == nil {
-		br = bufio.NewReader(e.tc.uconn)
-		e.br = br
-	}
+	br := e.h1Reader()
+	e.resetResponseHeaderRecorder()
 	stdReq := &http.Request{Method: req.Method}
 	resp, err := http.ReadResponse(br, stdReq)
 	if err != nil {
 		return nil, fmt.Errorf("engine: h1 read response: %w", err)
-	}
-	if !deadline.IsZero() {
-		// 响应头已到达：立即撤掉连接级 deadline，以免误杀慢速流式 body
-		// （body 空闲超时由 read_timeout_ms 单独管理）或污染后续回池的连接。
-		if err := e.tc.uconn.SetDeadline(time.Time{}); err != nil {
-			resp.Body.Close()
-			return nil, fmt.Errorf("engine: h1 clear deadline: %w", err)
-		}
 	}
 
 	// resp.Close 涵盖 "Connection: close" 与 HTTP/1.0 无显式 keep-alive。
@@ -88,11 +69,8 @@ func (s *Session) doH1(e *poolEntry, req *Request, u *url.URL, headers [][2]stri
 		UsedProtocol: "http/1.1",
 		SelfCheck:    e.tc.sc,
 	}
-	for name, vals := range resp.Header {
-		for _, v := range vals {
-			out.Headers = append(out.Headers, [2]string{name, v})
-		}
-	}
+	// 服务端原始头序（保留原始大小写）；取不到时回落到确定次序的 map 结果。
+	out.Headers = orderedOrFallback(e.orderedResponseHeaders(), resp.Header)
 
 	if resp.Body == http.NoBody {
 		// HEAD / 204 / CL=0：无 body，连接立即可复用

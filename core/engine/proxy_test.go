@@ -315,3 +315,76 @@ func TestH3RefusedWithProxy(t *testing.T) {
 		t.Fatalf("无代理时不该报代理不兼容: %v", err)
 	}
 }
+
+// TestHTTPSProxyDoesTLS：`https://` 代理必须先与代理做 TLS 握手再发 CONNECT。
+// 修复前 dialViaProxy 对 http/https 一视同仁地明文拨号，CONNECT 与
+// Proxy-Authorization 以明文上线；这里用"TLS 监听的代理"作为判据——
+// 明文 CONNECT 根本完成不了握手。
+func TestHTTPSProxyDoesTLS(t *testing.T) {
+	proxy, handshakes := startTLSConnectProxy(t)
+	echo := startEchoServer(t)
+	s := testSession(t, "chrome_133")
+	defer s.Close()
+
+	_, port, _ := net.SplitHostPort(strings.TrimPrefix(echo.URL, "https://"))
+	resp, err := s.Do(&Request{
+		URL:   echo.URL + "/echo",
+		Proxy: "https://" + proxy.addr,
+	})
+	if err != nil {
+		t.Fatalf("Do via https proxy: %v", err)
+	}
+	readBody(t, resp)
+
+	// 代理侧：TLS 握手成功且 CONNECT 指向目标。
+	var ok int
+	handshakes.Range(func(_, v any) bool {
+		if v.(string) == "ok" {
+			ok++
+		} else {
+			t.Logf("proxy handshake: %s", v)
+		}
+		return true
+	})
+	if ok == 0 {
+		t.Fatalf("代理侧没有一次成功的 TLS 握手：CONNECT 是以明文发来的")
+	}
+	hosts, _ := proxy.recorded()
+	if len(hosts) == 0 || hosts[len(hosts)-1] != net.JoinHostPort("127.0.0.1", port) {
+		t.Fatalf("代理应收到指向 %s 的 CONNECT，记录为 %v", net.JoinHostPort("127.0.0.1", port), hosts)
+	}
+}
+
+// TestPlainHTTPProxyCannotTalkToTLSProxy：反证——http:// scheme 不做 TLS，
+// 对着 TLS 监听的代理必然失败。保证上面那条测试确实在区分"是否做了 TLS"，
+// 而不是任何请求都能通过。
+func TestPlainHTTPProxyCannotTalkToTLSProxy(t *testing.T) {
+	proxy, _ := startTLSConnectProxy(t)
+	echo := startEchoServer(t)
+	s := testSession(t, "chrome_133")
+	defer s.Close()
+
+	_, err := s.Do(&Request{URL: echo.URL + "/echo", Proxy: "http://" + proxy.addr})
+	if err == nil {
+		t.Fatal("http:// 代理对着 TLS 监听应当失败（否则测试没有区分力）")
+	}
+}
+
+// TestHTTPSProxyUnknownCertRejected：https:// 代理的证书按系统根校验——
+// 自签代理证书在未放行时必须被拒（否则 https 代理等于没加密也没校验）。
+func TestHTTPSProxyUnknownCertRejected(t *testing.T) {
+	proxy, _ := startTLSConnectProxy(t)
+	echo := startEchoServer(t)
+	p, _ := profiles.Get("chrome_133")
+	// InsecureSkipVerify 只作用于**目标**；代理侧也沿用同一开关（与目标侧同口径）。
+	// 这里显式开启校验：SessionOptions{InsecureSkipVerify:false} 是默认值。
+	s, err := NewSession(p, SessionOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	_, err = s.Do(&Request{URL: echo.URL + "/echo", Proxy: "https://" + proxy.addr})
+	if err == nil {
+		t.Fatal("自签代理证书在系统根校验下应当被拒绝")
+	}
+}

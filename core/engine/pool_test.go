@@ -267,3 +267,63 @@ func TestH1HeaderCase(t *testing.T) {
 		t.Errorf("title 不应改动头值: %v", title[1])
 	}
 }
+
+// TestSessionCloseDrainsPoolImmediately：Session.Close 必须立即排空连接池并关闭
+// 底层连接——而不是只翻个 closed 标志、把 H2/H1 连接留给 GC 回收。
+// FFI 的 gtls_session_close 依赖这一点才能真正释放资源（此前它只删 handle）。
+func TestSessionCloseDrainsPoolImmediately(t *testing.T) {
+	echo := startEchoServer(t)
+	s := testSession(t, "chrome_133")
+
+	resp, err := s.Do(&Request{URL: echo.URL + "/echo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	readBody(t, resp) // 读完 → 连接回池（h2 共享连接或 h1 空闲连接）
+
+	// 池里此刻应至少有一条连接
+	n := 0
+	s.pool.mu.Lock()
+	n = len(s.pool.h2)
+	for _, q := range s.pool.h1Idle {
+		n += len(q)
+	}
+	conn := s.pool.h2
+	var idle []*poolEntry
+	for _, q := range s.pool.h1Idle {
+		idle = append(idle, q...)
+	}
+	s.pool.mu.Unlock()
+	if n == 0 {
+		t.Fatal("请求完成后池内应有连接（否则本测试无法验证排空）")
+	}
+
+	s.Close()
+
+	s.pool.mu.Lock()
+	defer s.pool.mu.Unlock()
+	if !s.pool.closed {
+		t.Error("Close 后连接池应标记为 closed")
+	}
+	if len(s.pool.h2) != 0 {
+		t.Errorf("Close 后 h2 共享连接应被清空，剩 %d", len(s.pool.h2))
+	}
+	for k, q := range s.pool.h1Idle {
+		if len(q) != 0 {
+			t.Errorf("Close 后 h1 空闲队列 %q 应被清空，剩 %d", k, len(q))
+		}
+	}
+	// 被排空的连接应真的被关闭：对其写入必须失败。
+	var victims []*poolEntry
+	for _, e := range conn {
+		victims = append(victims, e)
+	}
+	victims = append(victims, idle...)
+	for _, e := range victims {
+		if _, err := e.tc.uconn.Write([]byte("x")); err == nil {
+			t.Error("Close 后底层连接应已关闭，但写入仍成功")
+		}
+	}
+	// Close 幂等
+	s.Close()
+}

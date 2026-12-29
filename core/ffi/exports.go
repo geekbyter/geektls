@@ -326,7 +326,9 @@ func gtls_session_close(sessionH C.uint64_t) (ret C.int) {
 	if !ok {
 		return -1
 	}
-	// 先排空连接池与共享 H3 transport，再摘除 handle，避免关闭会话后泄漏底层连接与 UDP socket。
+	// 必须真的释放会话：池内的 H2/H1 连接、共享 H3 transport、TLS 票据缓存
+	// 都挂在 engine.Session 上，只删 handle 的话它们要等 Go GC 才回收——而
+	// 绑定层（Python __del__ / Node）依赖 close() 立即断开连接。
 	s.eng.Close()
 	return closeHandle(uint64(sessionH))
 }
@@ -517,20 +519,6 @@ func gtls_request_finish(uploadH C.uint64_t) (ret C.uint64_t) {
 		return 0
 	}
 	return C.uint64_t(handles.Register(&response{resp: resp}))
-}
-
-//export gtls_request_abort
-func gtls_request_abort(uploadH C.uint64_t) (ret C.int) {
-	defer lockThread()()
-	defer guardInt(&ret)
-	clearLastError()
-
-	u, ok := lookup[upload](uint64(uploadH), "upload")
-	if !ok {
-		return -1
-	}
-	u.up.Abort()
-	return closeHandle(uint64(uploadH))
 }
 
 // --- WebSocket（T-WS，ABI 追加；wss://，RFC 6455 + RFC 7692 permessage-deflate） ---

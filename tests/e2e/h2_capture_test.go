@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	utls "github.com/refraction-networking/utls"
+	utls "github.com/geekbyter/geektls/core/third_party/utls-refraction"
 	"golang.org/x/net/http2/hpack"
 
 	h2core "github.com/geekbyter/geektls/core/h2"
@@ -150,13 +150,48 @@ func captureH2Frames(t *testing.T, p *profiles.Profile) *h2Capture {
 		io.Copy(io.Discard, srv)
 	}()
 
-	uconn, err := tlscore.Handshake(clientConn, &utls.Config{
-		ServerName:         "example.com",
-		InsecureSkipVerify: true,
-		NextProtos:         []string{"h2"},
-	}, tlsSpec)
-	if err != nil {
-		t.Fatalf("handshake: %v", err)
+	// 客户端握手带超时：net.Pipe 是同步无缓冲的。当服务端选中的组在预设的
+	// supported_groups 里、却不在 key_share 里时，服务端会发 HelloRetryRequest，而 uTLS
+	// 在 net.Pipe 上写第二个 ClientHello 时会与服务端的读互等到超时（真实 TCP 上
+	// 2~4ms 完成，见 core/third_party/utls-refraction/GEEKTLS_PATCHES.md 末尾备注）。
+	// 此前这里是无超时的阻塞调用，整个测试二进制会挂到 go test 的全局超时被 kill，
+	// 真正的原因完全看不到。
+	type hsResult struct {
+		uconn *utls.UConn
+		err   error
+	}
+	hsDone := make(chan hsResult, 1)
+	go func() {
+		uc, err := tlscore.Handshake(clientConn, &utls.Config{
+			ServerName:         "example.com",
+			InsecureSkipVerify: true,
+			NextProtos:         []string{"h2"},
+		}, tlsSpec)
+		hsDone <- hsResult{uc, err}
+	}()
+	var uconn *utls.UConn
+	select {
+	case hr := <-hsDone:
+		if hr.err != nil {
+			// 服务端的失败原因往往更有信息量（如 bad record MAC），一并带出。
+			srvErr := "<none>"
+			select {
+			case r := <-serverDone:
+				if r.err != nil {
+					srvErr = r.err.Error()
+				}
+			case <-time.After(500 * time.Millisecond):
+			}
+			t.Fatalf("handshake: %v（server side: %s）", hr.err, srvErr)
+		}
+		uconn = hr.uconn
+	case <-time.After(15 * time.Second):
+		clientConn.Close()
+		serverConn.Close()
+		// net.Pipe 上 HRR 往返互等的已知测试工具假象（见上），不是 H2 帧层的问题。
+		// 这种预设的握手正确性由 TestMultiKeyShareHandshake 覆盖；这里 skip 而不是
+		// fail，让本测试保持"H2 帧层回归"的职责。
+		t.Skipf("%s: 握手在 net.Pipe 上 15s 内未完成（HRR 在 net.Pipe 上的已知假象）", p.Name)
 	}
 
 	cc, err := h2core.NewClientConn(uconn, p.HTTP2)
@@ -168,7 +203,12 @@ func captureH2Frames(t *testing.T, p *profiles.Profile) *h2Capture {
 			[][2]string{{"user-agent", "geektls-h2-capture"}}, nil)
 	}()
 
-	res := <-serverDone
+	var res result
+	select {
+	case res = <-serverDone:
+	case <-time.After(15 * time.Second):
+		t.Fatalf("服务端 15s 内未采到 H2 帧（客户端 preface 未到达）")
+	}
 	if res.err != nil {
 		t.Fatalf("server side: %v", res.err)
 	}

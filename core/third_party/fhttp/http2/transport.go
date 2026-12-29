@@ -2298,6 +2298,20 @@ func (rl *clientConnReadLoop) processHeaders(f *MetaHeadersFrame) error {
 //
 // As a special case, handleResponse may return (nil, nil) to skip the
 // frame (currently only used for 1xx responses).
+// responseHeaderOrder（geektls patch）把响应头的常规字段拆成下标对齐的名字表与值表，
+// 保留服务端发送时的原始顺序。http.Header 是 map，迭代顺序随机，顺序信息在构建
+// map 时丢失；geektls 用这两个表还原服务端的头序。名字与值分开存：用分隔符拼接
+// 会在名字/值含该字符时歧义。输入为空时返回两个空的非 nil 切片。
+func responseHeaderOrder(fields []hpack.HeaderField) (names, values []string) {
+	names = make([]string, 0, len(fields))
+	values = make([]string, 0, len(fields))
+	for _, hf := range fields {
+		names = append(names, hf.Name)
+		values = append(values, hf.Value)
+	}
+	return names, values
+}
+
 func (rl *clientConnReadLoop) handleResponse(cs *clientStream, f *MetaHeadersFrame) (*http.Response, error) {
 	if f.Truncated {
 		return nil, errResponseHeaderListSize
@@ -2322,6 +2336,8 @@ func (rl *clientConnReadLoop) handleResponse(cs *clientStream, f *MetaHeadersFra
 		StatusCode: statusCode,
 		Status:     status + " " + http.StatusText(statusCode),
 	}
+	// geektls patch: 保留服务端响应头的原始顺序（见 http.Response.HeaderOrder）。
+	res.HeaderOrder, res.HeaderOrderValues = responseHeaderOrder(regularFields)
 	for _, hf := range regularFields {
 		key := http.CanonicalHeaderKey(hf.Name)
 		if key == "Trailer" {

@@ -91,7 +91,7 @@ __all__ = [
 
 # 包版本与动态库版本是**两个**版本（见 docs/versioning.md）：包内库与包版本锁死，
 # 运行时再用 version() 核对 ABI 主版本。
-__version__ = "0.2.2"
+__version__ = "0.2.3"
 
 EXPECTED_ABI = 1
 
@@ -162,7 +162,16 @@ def describe_preset(name: str) -> dict:
 
 
 def check_profile(spec: str) -> dict:
-    """校验 profile JSON / JA3 / JA4R 串；返回结构与告警（不发起连接）。"""
+    """离线自检（不发包）：返回 `{ja3, ja3_hash, ja4, wire_len, warnings}`。
+
+    ``spec`` 接受：**内置预设名**（含旧名别名，与 CLI ``check-profile`` 同义）、
+    profile JSON（完整 / ``{"ja3": …}`` 等包装）、裸 JA3 / JA4R / JA4 短哈希、
+    ClientHello hex。
+
+    对开启 ``extension_permutation`` 的预设（Chromium 系 220+ 条），线上扩展顺序
+    每连接洗牌、JA3 不是常量；这里给出**声明序（基准序）**的稳定 JA3，并在
+    ``warnings`` 里以 ``extension_permutation`` 说明。JA4 按排序计算，不受影响。
+    """
     v = _ffi.take_json(_ffi.lib.gtls_check_profile(spec.encode()))
     if v is None:
         _check_error()
@@ -1404,13 +1413,8 @@ class Session:
                 if _ffi.lib.gtls_request_write(up, chunk, len(chunk)) < 0:
                     _check_error()
         except BaseException:
-            # 优先调用 gtls_request_abort 立即复位流/关连接，避免 finish 写出合法结束帧并阻塞等响应；
-            # 仅当加载到旧版动态库缺少该符号时才退回 finish 回收 handle。
             try:
-                if _ffi.lib.gtls_request_abort is not None:
-                    _ffi.lib.gtls_request_abort(up)
-                else:
-                    _ffi.lib.gtls_request_finish(up)
+                _ffi.lib.gtls_request_finish(up)
             except Exception:
                 pass
             raise

@@ -25,7 +25,7 @@ import (
 	"testing"
 	"time"
 
-	utls "github.com/refraction-networking/utls"
+	utls "github.com/geekbyter/geektls/core/third_party/utls-refraction"
 
 	fp "github.com/gospider007/fp"
 	"github.com/gospider007/gtls"

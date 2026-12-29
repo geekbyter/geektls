@@ -37,6 +37,10 @@ const { Session } = require('geektls');
 指纹自洽（`selfcheck`）、协议选择（h1.1/h2/h3）、请求头序三档、WebSocket、代理等
 完整文档见仓库根 [github.com/geekbyter/geektls](https://github.com/geekbyter/geektls)。
 
+> `resp.headers` 是服务端响应头的 `[[name, value], …]` 列表，**按服务端发送顺序**排列
+> （重复头各占一项；H1 保留头名原始大小写，H2/H3 为线上小写名）；`resp.header(name)` 取值
+> 大小写不敏感。
+
 ## pcap 直导入（v0.2.0）
 
 Wireshark/tcpdump 抓包直接变指纹——Node 内两步直通（与 CLI `import-pcap` 同一解析核）：

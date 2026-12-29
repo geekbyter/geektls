@@ -10,7 +10,6 @@ require (
 	github.com/gospider007/gtls v0.0.0-20260922022900-37560707587c
 	github.com/gospider007/ja3 v0.0.0-20260922022812-54ae551bd740
 	github.com/klauspost/compress v1.20.0
-	github.com/refraction-networking/utls v1.8.2
 	golang.org/x/crypto v0.57.0
 	golang.org/x/net v0.59.0
 )
@@ -60,6 +59,7 @@ require (
 	github.com/quic-go/qpack v0.6.0 // indirect
 	github.com/quic-go/quic-go v0.62.0 // indirect
 	github.com/refraction-networking/uquic v0.0.6 // indirect
+	github.com/refraction-networking/utls v1.8.2 // indirect
 	github.com/twitchyliquid64/golang-asm v0.15.1 // indirect
 	github.com/ugorji/go/codec v1.3.2 // indirect
 	github.com/zeebo/blake3 v0.2.4 // indirect

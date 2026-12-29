@@ -13,7 +13,7 @@ import (
 
 	quic "github.com/geekbyter/geektls/core/third_party/quic-go-utls"
 	utlsb "github.com/geekbyter/geektls/core/third_party/utls-bogdanfinn"
-	utls "github.com/refraction-networking/utls"
+	utls "github.com/geekbyter/geektls/core/third_party/utls-refraction"
 
 	h3core "github.com/geekbyter/geektls/core/h3"
 	"github.com/geekbyter/geektls/core/profiles"

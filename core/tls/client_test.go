@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	utls "github.com/refraction-networking/utls"
+	utls "github.com/geekbyter/geektls/core/third_party/utls-refraction"
 )
 
 // newTestServerConfig 现场签发一张 RSA 2048 自签证书（不落盘）。

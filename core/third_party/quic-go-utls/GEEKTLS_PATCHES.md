@@ -1,8 +1,9 @@
 # geektls 对 quic-go-utls 的 vendor patch 登记
 
 > 基线：`github.com/bogdanfinn/quic-go-utls v1.0.10-utls`（tls-client master 在用版本），
-> MIT 许可证（LICENSE 保留在本目录）。通过 `core/go.mod` 的
-> `replace github.com/bogdanfinn/quic-go-utls => ./third_party/quic-go-utls` 生效。
+> MIT 许可证（LICENSE 保留在本目录）。**内联 fork**：本目录归在 core 模块名下，
+> import 路径为 `github.com/geekbyter/geektls/core/third_party/quic-go-utls/...`
+> （无独立 go.mod / replace）。
 > 所有改动处均有 `geektls patch` 注释。原则：只加不改签名兼容面（新增字段/参数追加在末尾）。
 
 ## 动机
@@ -166,11 +167,29 @@ coalesce 阈值是常量 `protocol.MinCoalescedPacketSize`(128)。布局是独�
 验证：`tests/e2e` 的 `TestQUICConnectionIDLength`（接线层 + 线上嗅探 SCID 0/4/8）
 + `core/h3` 的 `TestTransportParamsInitialSourceConnectionID`（空值合法/非法双向）。
 
+## patch #11（2026-12-29）：响应头原始顺序保留
+
+- **位置**：
+  - `http3/headers.go`：新增 `HeaderOrderSink`、`headerOrderSinkKey`、
+    `WithHeaderOrderSink(ctx)`（纯新增）。
+  - `http3/stream.go`：`RequestStream` 新增 `ResponseHeaderFields []qpack.HeaderField`
+    与未导出的 `responseHeaderOrderWanted`；`ReadResponse` 在调用方要求时填充字段表。
+  - `http3/client.go`：`doRequest` 根据 `req.Context()` 里是否有 Sink 置位，并在
+    `ReadResponse` 循环结束后把 `str.ResponseHeaderFields` 交给 Sink。
+- **动机**：`parseHeaders` 逐字段处理 qpack 解出的 `HeaderField` 并塞进 `http.Header`
+  （map），顺序在构建 map 时丢失。geektls 的 `Response.Headers` 是有序切片，此前由
+  该 map 迭代构建，同一响应每次的头序都不同。
+- **默认行为不变**：请求 Context 里没有 Sink 时与上游完全一致（不多分配、不保留）。
+- **验证**：`http3/geektls_headerorder_test.go`（qpack 字段表逐项保序、Sink 的 Context
+  往返）；端到端见 `core/engine` 的 `TestH3ResponseHeadersEndToEnd`。
+
 ## 升级流程（rebase 上游时）
 
 1. 用新版本模块缓存内容覆盖本目录（保留本文件与 `.patch` 语义）。
-2. 重打上述各 patch（基础注入 6 处 + #7 + #8 + #9，均有 `geektls patch` 锚点可 grep）。
+2. 重打上述各 patch（基础注入 6 处 + #7 ~ #11，均有 `geektls patch` 锚点可 grep）。
 3. 跑 `tests/e2e` 的 `TestQUICInitialSniff`（字节级断言内层 hello）+
    `TestQUICHelloBisect`（ECH 钳制回归守卫）+ `TestQUICInitialLayout` /
    `TestQUICCoalesceThreshold`（布局 patch #8）验证；fork 自身至少跑
    `go test . -run 'TestConfig|TestBufferPool'`（patch #8 已修复该登记测试）。
+   响应头顺序（#11）见 `http3/geektls_headerorder_test.go` 与 `core/engine` 的
+   `TestH3ResponseHeadersEndToEnd`。

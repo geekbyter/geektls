@@ -8,8 +8,8 @@ import (
 	mrand "math/rand"
 	"strings"
 
-	utls "github.com/refraction-networking/utls"
-	utlsdicttls "github.com/refraction-networking/utls/dicttls"
+	utls "github.com/geekbyter/geektls/core/third_party/utls-refraction"
+	utlsdicttls "github.com/geekbyter/geektls/core/third_party/utls-refraction/dicttls"
 
 	"github.com/geekbyter/geektls/core/profiles"
 )
@@ -31,6 +31,25 @@ func CompileDetail(d *profiles.Detail) (*utls.ClientHelloSpec, error) {
 
 // CompileDetailSeeded 同 CompileDetail，但洗牌用注入的 rng（测试确定性）。
 func CompileDetailSeeded(d *profiles.Detail, rng *mrand.Rand) (*utls.ClientHelloSpec, error) {
+	return compileDetail(d, rng, true)
+}
+
+// CompileDetailCanonical 编译**基准顺序**的 spec：不做 extension_permutation 洗牌，
+// 扩展严格按 detail.Extensions 的声明序输出。GREASE 值仍逐次随机（它们被 JA3/JA4
+// 剔除，不影响指纹）。
+//
+// 用途是"离线自检 / 反查"这类需要**稳定结果**的场景：开洗牌的预设（Chromium 系
+// 共 220+ 条）用 CompileDetail 算出的 JA3 每次都不同，拿去对拍毫无意义；
+// 线上实际发出的顺序由握手时的 CompileDetail 决定，selfcheck 报告的也是那一份。
+func CompileDetailCanonical(d *profiles.Detail) (*utls.ClientHelloSpec, error) {
+	rng, err := cryptoSeededRand()
+	if err != nil {
+		return nil, err
+	}
+	return compileDetail(d, rng, false)
+}
+
+func compileDetail(d *profiles.Detail, rng *mrand.Rand, shuffle bool) (*utls.ClientHelloSpec, error) {
 	if d == nil {
 		return nil, fmt.Errorf("compile: detail is nil")
 	}
@@ -70,7 +89,7 @@ func CompileDetailSeeded(d *profiles.Detail, rng *mrand.Rand) (*utls.ClientHello
 		spec.Extensions = append([]utls.TLSExtension{&utls.UtlsGREASEExtension{Value: randomGrease(rng)}}, spec.Extensions...)
 	}
 
-	if d.ExtensionPermutation {
+	if shuffle && d.ExtensionPermutation {
 		shuffleExtensions(spec.Extensions, rng)
 	}
 	return spec, nil

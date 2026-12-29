@@ -52,11 +52,18 @@ geektls/
 
 ## 4. 依赖 fork 策略
 
-需要长期 fork 三个上游，全部 pin commit + 文档化 rebase 流程：
+长期维护四个 vendor fork，全部**内联**在 `core/third_party/<fork>/`（import 路径改写为
+`github.com/geekbyter/geektls/core/third_party/<fork>`，无独立 go.mod / replace），每个目录
+带一份 `GEEKTLS_PATCHES.md` 登记上游基线版本、每处本地改动与 rebase 流程
+（fork 清单见 [maintenance.md](maintenance.md) §fork rebase 流程）：
 
-1. **`refraction-networking/utls`**（BSD 3-Clause）→ 扩展点：逐扩展负载自定义、GREASE 位置指定、ECH、后量子 key_share（X25519MLKEM768）、extension permutation。
-2. **`bogdanfinn/fhttp`**（跟随其 license）→ H2 帧层控制。
-3. **`bogdanfinn/quic-go` fork** → QUIC transport params、H3 SETTINGS。
+1. **`utls-refraction`**（基线 refraction-networking/utls v1.8.2，BSD 3-Clause）→ TCP 侧 ClientHello
+   spec 引擎：逐扩展负载自定义、GREASE 位置指定、ECH、后量子 key_share（X25519MLKEM768）、
+   extension permutation。本地补丁：多 key_share 的逐组私钥（服务端选中非首组时握手不再失败）。
+2. **`utls-bogdanfinn`**（基线 bogdanfinn/utls v1.7.8-barnius）→ QUIC 内层 TLS。
+3. **`fhttp`**（基线 bogdanfinn/fhttp v0.6.9，跟随其 license）→ H2 帧层控制；本地补丁含
+   HPACK 编码策略与响应头原始顺序保留。
+4. **`quic-go-utls`**（bogdanfinn 的 quic-go fork）→ QUIC transport params、H3 SETTINGS。
 
 优先**消费 bogdanfinn 的现成 fork**（tls-client 已经把这三者粘好了），我们的增量在：profile 体系、逐字段 API、自算回读、FFI 层、三语言绑定、测试闭环。不重复造他已经造好的轮子。
 

@@ -106,13 +106,6 @@ const gtls_request_write = lib.func(
   'int64_t gtls_request_write(uint64_t upload, const void *buf, int64_t buf_len)'
 );
 const gtls_request_finish = lib.func('uint64_t gtls_request_finish(uint64_t upload)');
-// ABI v1 追加符号（同 gtls_error_of 口径：旧版动态库缺少该符号时降级为 null）。
-let gtls_request_abort = null;
-try {
-  gtls_request_abort = lib.func('int gtls_request_abort(uint64_t upload)');
-} catch {
-  gtls_request_abort = null;
-}
 const gtls_ws_connect = lib.func('uint64_t gtls_ws_connect(uint64_t session, const char *url_json)');
 const gtls_ws_send = lib.func('int gtls_ws_send(uint64_t ws, int opcode, const void *buf, int64_t buf_len)');
 const gtls_ws_recv = lib.func(
@@ -201,7 +194,16 @@ function describePreset(name) {
   return JSON.parse(raw);
 }
 
-/** 离线构造 ClientHello 自校验（profile JSON / ja3 / ja4 / ja4r / hex 入参）。 */
+/**
+ * 离线自检（不发包）：返回 {ja3, ja3_hash, ja4, wire_len, warnings}。
+ *
+ * input 接受：内置预设名（含旧名别名，与 CLI `check-profile` 同义）、profile JSON
+ * （完整 / {ja3: …} 等包装）、裸 JA3 / JA4R / JA4 短哈希、ClientHello hex。
+ *
+ * 对开启 extension_permutation 的预设（Chromium 系 220+ 条），线上扩展顺序每连接
+ * 洗牌、JA3 不是常量；这里给出声明序（基准序）的稳定 JA3，并在 warnings 里以
+ * `extension_permutation` 说明。JA4 按排序计算，不受影响。
+ */
 function checkProfile(input) {
   const raw = gtls_check_profile(typeof input === 'string' ? input : JSON.stringify(input));
   if (raw == null) raiseLastError();
@@ -365,7 +367,7 @@ class Response {
   /** Node Readable 流式 body（内部循环 gtls_response_read）。 */
   get body() {
     if (this._body === null) {
-      this._body = new ResponseBody(this);
+      this._body = new ResponseBody(this._handle);
     }
     return this._body;
   }
@@ -381,7 +383,7 @@ class Response {
 
   /** 流式块（等价 Python 的 iter_content；chunkSize 需在 body 首次使用前指定）。 */
   async *iterContent(chunkSize) {
-    const stream = chunkSize ? new ResponseBody(this, chunkSize) : this.body;
+    const stream = chunkSize ? new ResponseBody(this._handle, chunkSize) : this.body;
     for await (const chunk of stream) yield chunk;
   }
 
@@ -428,15 +430,11 @@ class Response {
     }
   }
 
-  _closeHandle() {
+  async close() {
     if (this._handle) {
       gtls_response_close(this._handle);
       this._handle = 0n;
     }
-  }
-
-  async close() {
-    this._closeHandle();
   }
 
   toString() {
@@ -445,55 +443,24 @@ class Response {
 }
 
 class ResponseBody extends Readable {
-  constructor(resp, chunkSize = 65536) {
+  constructor(handle, chunkSize = 65536) {
     super();
-    // 与 Response 共享句柄生命周期，避免 Response.close() 与流 _destroy() 重复释放或对 0n 调 close。
-    this._resp = typeof resp === 'object' && resp !== null ? resp : null;
-    this._rawHandle = this._resp ? 0n : resp;
+    this._handle = handle;
     this._chunkSize = chunkSize;
     this._buf = Buffer.allocUnsafe(chunkSize);
     this._done = false;
   }
 
-  _currentHandle() {
-    return this._resp ? this._resp._handle : this._rawHandle;
-  }
-
-  _closeHandle() {
-    if (this._resp) {
-      this._resp._closeHandle();
-      return;
-    }
-    if (this._rawHandle) {
-      gtls_response_close(this._rawHandle);
-      this._rawHandle = 0n;
-    }
-  }
-
   _read() {
-    if (this._done || this.destroyed) return;
-    if (!this._currentHandle()) {
-      this._done = true;
-      this.push(null);
-      return;
-    }
+    if (this._done) return;
     // setImmediate 关键：koffi 的 .async 不能在其自身异步回调的同一回合里
     // 对同一函数再次发起（会静默死锁，实测）。把下一次读挪出回调回合。
     setImmediate(async () => {
       try {
-        const handle = this._currentHandle();
-        if (!handle || this.destroyed) {
-          if (!this._done) {
-            this._done = true;
-            this.push(null);
-          }
-          return;
-        }
-        const raw = await callAsync(gtls_response_read, handle, this._buf, BigInt(this._chunkSize));
+        const raw = await callAsync(gtls_response_read, this._handle, this._buf, BigInt(this._chunkSize));
         const n = Number(raw); // koffi int64 返回值可能是 Number 或 BigInt
         if (n < 0) {
-          if (this.destroyed || !this._currentHandle()) return;
-          const err = errorOf(handle);
+          const err = errorOf(this._handle);
           this.destroy(new GeekTLSError(err.code || 'read_failed', err.message || 'read failed'));
           return;
         }
@@ -510,7 +477,10 @@ class ResponseBody extends Readable {
   }
 
   _destroy(err, cb) {
-    this._closeHandle();
+    if (this._done || this._handle) {
+      gtls_response_close(this._handle);
+      this._handle = 0n;
+    }
     cb(err);
   }
 }
@@ -762,6 +732,7 @@ class Session {
    *   GeektlsError(code='read_timeout') 并作废该连接
    */
   async request(req) {
+    this._assertOpen();
     if (req.verify !== undefined || req.cert !== undefined ||
         req.certKey !== undefined || req.allowRedirects !== undefined) {
       throw new TypeError(
@@ -838,6 +809,17 @@ class Session {
     return new Response(handle, { method, url, elapsedMs: Date.now() - started });
   }
 
+  /**
+   * 会话已关闭时抛出清晰的 session_closed。此前 close() 只把 handle 置 0，再用会话
+   * 会把 0 丢给 FFI：core 报 invalid_handle 写在 koffi worker 线程的局部槽里，主线程
+   * 取不到，调用方只看到一句无意义的 "ffi call failed without detail"。
+   */
+  _assertOpen() {
+    if (!this._session) {
+      throw new GeekTLSError('session_closed', 'session is closed; create a new Session');
+    }
+  }
+
   /** 迭代器 body 的流式上传：begin → 逐块 write → finish 收响应头。 */
   async _streamUpload(payload, chunks, { method, url, started }) {
     const up = await callAsync(gtls_request_begin, this._session, JSON.stringify(payload));
@@ -850,15 +832,7 @@ class Session {
         if (Number(n) < 0) raiseErrorFor(up);
       }
     } catch (err) {
-      // 优先使用 gtls_request_abort 复位流/关连接，避免 finish 写出合法结束帧并阻塞等响应；
-      // 仅在旧版动态库无此符号时退回 finish 回收 handle。
-      try {
-        if (gtls_request_abort) {
-          await callAsync(gtls_request_abort, up);
-        } else {
-          await callAsync(gtls_request_finish, up);
-        }
-      } catch { /* 回收 handle 即可 */ }
+      try { await callAsync(gtls_request_finish, up); } catch { /* 回收 handle 即可 */ }
       throw err;
     }
     const handle = await callAsync(gtls_request_finish, up);
@@ -901,6 +875,7 @@ class Session {
    * 要精确控制 offer 参数就直接写进 headers 的 sec-websocket-extensions。
    */
   async websocket(url, { headers, timeoutMs, timeout, compress = false } = {}) {
+    this._assertOpen();
     const payload = { url };
     if (headers) {
       payload.headers = Array.isArray(headers) ? headers : Object.entries(headers);

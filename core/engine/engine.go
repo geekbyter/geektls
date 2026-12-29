@@ -16,10 +16,11 @@ import (
 	"io"
 	"net/http/cookiejar"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 
-	utls "github.com/refraction-networking/utls"
+	utls "github.com/geekbyter/geektls/core/third_party/utls-refraction"
 	"golang.org/x/net/publicsuffix"
 
 	"github.com/geekbyter/geektls/core/third_party/quic-go-utls/http3"
@@ -353,6 +354,11 @@ func (s *Session) Do(req *Request) (*Response, error) {
 	}
 
 	current := *req
+	// 原始请求头与初始 URL 留底：每一跳都从原始头出发、按"初始域 → 本跳目标"
+	// 重新判定敏感头去留（net/http 的口径），而不是在上一跳的基础上累加剥离——
+	// 那样 a.com → b.com → a.com 回到初始域时凭据就回不来了。
+	origHeaders := req.Headers
+	initial, _ := url.Parse(req.URL)
 	for redirects := 0; ; redirects++ {
 		resp, err := s.doSingle(&current)
 		if err != nil {
@@ -363,6 +369,7 @@ func (s *Session) Do(req *Request) (*Response, error) {
 			return resp, nil
 		}
 		if redirects >= redirectMax {
+			io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()
 			return nil, fmt.Errorf("engine: too many redirects (max %d)", redirectMax)
 		}
@@ -376,53 +383,63 @@ func (s *Session) Do(req *Request) (*Response, error) {
 		}
 		base, _ := url.Parse(current.URL)
 		nextURL := base.ResolveReference(next)
+		// 跨域剥离敏感头（与 net/http 的 shouldCopyHeaderOnRedirect 同规则）：
+		// 调用方显式给的 Authorization / Cookie 只跟随到初始域的**同域或子域**，
+		// 跳到别的域时丢掉，否则凭据会随重定向泄漏给第三方。jar 里的 cookie
+		// 自带域作用域（按目标 URL 匹配），不受此影响。
+		current.Headers = stripSensitiveOnRedirect(origHeaders, initial, nextURL)
 		current.URL = nextURL.String()
-
-		// 301/302/303 降级为 GET（HEAD 保持 HEAD）并丢弃 body 及其描述头，
-		// 避免把 POST 的 Content-Length / Content-Type 带到 GET 跳上引发脱同步。
-		downgrade := resp.Status == 301 || resp.Status == 302 || resp.Status == 303
-		if downgrade {
-			if !equalFoldASCII(current.Method, "HEAD") {
-				current.Method = "GET"
-			}
+		// 301/302/303 改写为 GET 并丢弃 body；307/308 保留
+		if resp.Status == 301 || resp.Status == 302 || resp.Status == 303 {
+			current.Method = "GET"
 			current.Body = nil
 			current.BodyB64 = ""
 		}
-		// 跨源（host/端口变更或 https→http 降级）剥离认证头，防止凭据泄漏到第三方。
-		crossAuth := !sameAuthOrigin(base, nextURL)
-		current.Headers = sanitizeRedirectHeaders(current.Headers, downgrade, crossAuth)
 	}
 }
 
-func sameAuthOrigin(a, b *url.URL) bool {
-	if a == nil || b == nil {
-		return false
-	}
-	if a.Scheme == "https" && b.Scheme != "https" {
-		return false
-	}
-	return equalFoldASCII(a.Hostname(), b.Hostname()) && portOrDefault(a) == portOrDefault(b)
+// sensitiveRedirectHeaders 是跨域重定向时不得转发的请求头（大小写不敏感比较）。
+// 与 net/http 的口径一致：只剥这几项显式头；Referer 等由调用方自己决定。
+var sensitiveRedirectHeaders = map[string]bool{
+	"authorization":    true,
+	"www-authenticate": true,
+	"cookie":           true,
+	"cookie2":          true,
 }
 
-func sanitizeRedirectHeaders(headers [][2]string, dropBody, dropAuth bool) [][2]string {
-	if (!dropBody && !dropAuth) || len(headers) == 0 {
+// stripSensitiveOnRedirect 在目标 host 不是初始 host 的同域/子域时，剥掉
+// 敏感头。同域或子域（foo.com → sub.foo.com）保留，与浏览器/Go 行为一致。
+func stripSensitiveOnRedirect(headers [][2]string, initial, to *url.URL) [][2]string {
+	if len(headers) == 0 || isDomainOrSubdomain(hostOf(to), hostOf(initial)) {
 		return headers
 	}
 	out := make([][2]string, 0, len(headers))
 	for _, kv := range headers {
-		if dropBody && (equalFoldASCII(kv[0], "content-length") ||
-			equalFoldASCII(kv[0], "content-type") ||
-			equalFoldASCII(kv[0], "transfer-encoding") ||
-			equalFoldASCII(kv[0], "content-encoding")) {
-			continue
-		}
-		if dropAuth && (equalFoldASCII(kv[0], "authorization") ||
-			equalFoldASCII(kv[0], "proxy-authorization")) {
+		if sensitiveRedirectHeaders[strings.ToLower(kv[0])] {
 			continue
 		}
 		out = append(out, kv)
 	}
 	return out
+}
+
+func hostOf(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	return strings.ToLower(u.Hostname())
+}
+
+// isDomainOrSubdomain 报告 sub 是否为 parent 的子域或精确匹配（两者均须已
+// 小写归一）。IPv6 字面量不含点分后缀，自然不会误判。
+func isDomainOrSubdomain(sub, parent string) bool {
+	if sub == parent {
+		return true
+	}
+	if sub == "" || parent == "" || strings.ContainsAny(sub, ":%") {
+		return false
+	}
+	return strings.HasSuffix(sub, parent) && sub[len(sub)-len(parent)-1] == '.'
 }
 
 func redirectTarget(resp *Response) (string, bool) {

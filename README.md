@@ -33,7 +33,7 @@
 | 指纹入口：完整 profile / JA3 / JA4 / JA4R / ClientHello-hex，附 JA3/JA4 回读 | ✅ | FoxIO 官方向量 + 线上 round-trip；JA4 短哈希反查内置预设 |
 | HTTP/2 帧层（SETTINGS 序 / WINDOW_UPDATE 三态 / priority / 伪头序 / 首流号） | ✅ | tls.peet.ws Akamai 指纹一致；另有原始帧级断言 |
 | HTTP/3 + QUIC（SETTINGS / 伪头序 / GREASE 帧 / 内层 ClientHello 同 profile） | ✅ | Chrome 149 真机采集：QUIC 内层 JA4 与真机一致；transport params 可控。Initial 布局不可控、Firefox/Safari H3 待实测 |
-| HTTP/2 HPACK 编码策略（chrome / firefox / safari / generic 四档） | ✅ **255/394 预设覆盖** | 逐字节块表示断言；chrome / firefox 档有源码或字节级证据，safari 档为保守近似 |
+| HTTP/2 HPACK 编码策略（chrome / firefox / safari / generic 四档） | ✅ **255/400 预设覆盖** | 逐字节块表示断言；chrome / firefox 档有源码或字节级证据，safari 档为保守近似 |
 | H2/H3 racing + Alt-Svc | ✅ **H3 默认关**（`h3=True` / `protocols` 显式开） | 协议选择用例 + 线上 ALPN 断言 |
 | 请求头顺序可控（preserve / input / random） | ✅（默认 preserve） | 原始抓包逐行核对线上头序（集合不变、Host 恒最前） |
 | 身份自洽（自带 UA ↔ 客户端提示） | ✅（`identity_sync="auto"`） | 冲突时 `sec-ch-ua*` 校正到调用方 UA 并告警；TLS/H2 不伪造 |
@@ -55,7 +55,7 @@
 ```bash
 pip install geektls          # Python（manylinux_2_28 x86_64/aarch64、macOS 11.0+ arm64/x86_64、Windows x64，动态库随 wheel 分发）
 npm install geektls          # Node.js（Windows x64 / Linux x64 / macOS Apple Silicon；⚠️ Intel Mac 暂不支持）
-go get github.com/geekbyter/geektls/core@v0.2.0   # Go（monorepo 子目录模块；pkg.go.dev/github.com/geekbyter/geektls/core）
+go get github.com/geekbyter/geektls/core@v0.2.3   # Go（monorepo 子目录模块；pkg.go.dev/github.com/geekbyter/geektls/core）
 ```
 
 已发布到 PyPI 的 wheel（0.1.5 起）覆盖五平台：**manylinux_2_28 x86_64 / aarch64、macosx_11_0 arm64 / x86_64、win_amd64**
@@ -77,12 +77,13 @@ Python 一行自检：
 
 ```bash
 python -c "import geektls,json;print(json.dumps(geektls.version()));print(len(geektls.list_presets()),'presets')"
-# {"abi": 1, "core": "0.2.0", "utls": "refraction-networking/utls v1.8.2; bogdanfinn/utls v1.7.8-barnius; ..."} / 394 presets
+# {"abi": 1, "core": "0.2.3", "utls": "geekbyter/geektls/core/third_party/utls-refraction (in-tree); geekbyter/geektls/core/third_party/utls-bogdanfinn (in-tree); geekbyter/geektls/core/third_party/fhttp (in-tree); geekbyter/geektls/core/third_party/quic-go-utls (in-tree)"} / 400 presets
 ```
 
-> `version()["utls"]` 是**指纹栈溯源**：报告动态库里实际链接的 uTLS / fhttp / quic-go-utls
-> 版本（由二进制 build info 推导，跟随 `go.mod` 自动更新，不会漂移），vendor fork 会显示成
-> `bogdanfinn/fhttp v0.6.9 => ./third_party/fhttp`。出问题时把这一串贴进 issue 即可定位栈版本；
+> `version()["utls"]` 是**指纹栈溯源**：报告动态库里实际链接的指纹栈（uTLS 的两份 fork、
+> fhttp、quic-go-utls）。它们都是**内联进 core 的 vendor fork**（`core/third_party/*`），
+> 因此显示为 `(in-tree)`——版本随 core 一同发布；各 fork 的上游基线版本与本地改动见各目录的
+> `GEEKTLS_PATCHES.md`。出问题时把这一串连同 `core` 版本贴进 issue 即可定位栈；
 > 极端裁剪的构建可能为空串，调用方需容忍。
 
 ## 快速上手
@@ -347,7 +348,7 @@ CLI：`--identity-sync auto|off`。
 
 | 入参 | 语义 | 保真度 | 备注 |
 |---|---|---|---|
-| `impersonate="chrome_150_windows"` | 用内置预设（394 条） | 高（多数有 E1/E2 证据） | 名字是**全名**：`chrome_154_macos`、`chrome_154_windows`、`okhttp_3_12_12`…（没有裸 `chrome_154`） |
+| `impersonate="chrome_150_windows"` | 用内置预设（400 条） | 高（多数有 E1/E2 证据） | 名字是**全名**：`chrome_154_macos`、`chrome_154_windows`、`okhttp_3_12_12`…（没有裸 `chrome_154`） |
 | `profile={...}` | 自带**完整**指纹（profile JSON schema） | 完全按你给的来 | 也接受 **JSON 文本**（`profile='{"name":...}'`），免去 `json.loads` |
 | `ja3="771,4865-...-23,4588-29-23-24,0"` | 只给 JA3 | 有损：扩展只有 type，负载全缺 | 载荷与 HTTP 身份按"最相似内置预设"自动补齐（`payload_borrowed` / `identity_auto` 告警），`check_profile` 会逐条列出 `warnings` |
 | `ja4r="t13d1516h2_002f,..._..._..."` | 只给 JA4R（含 cipher/扩展/sig_algs 列表） | 中：列表有序化丢失（`extensions_sorted` 告警） | 想"逐字节复刻"用这个或完整 profile；载荷按最相似预设补齐；带 ECH(65037) 时按 GREASE 近似并告警（`ech_assumed_grease`），因为 raw 串不含负载 |
@@ -380,10 +381,10 @@ print(geektls.check_profile("t13d1516h2_8daaf6152771_d8a2da3f94cd"))
 
 | 函数 | 签名 | 说明 |
 |---|---|---|
-| `version()` | `-> dict` | `{"abi":1,"core":"0.2.0","utls":"<指纹栈版本串>"}`；启动时可用它断言 ABI 匹配，`utls` 用于溯源（见上文） |
+| `version()` | `-> dict` | `{"abi":1,"core":"0.2.3","utls":"<指纹栈溯源串>"}`；启动时可用它断言 ABI 匹配，`utls` 用于溯源（见上文） |
 | `init(options=None)` | `-> None` | 幂等初始化钩子（当前无全局状态，留作后续） |
 | `last_error()` | `-> dict` | 最近一次失败的结构化错误（`code`/`message`/`op`） |
-| `list_presets()` | `-> list[str]` | 全部内置预设名（排序，394 条；返回**规范名**，旧名是别名） |
+| `list_presets()` | `-> list[str]` | 全部内置预设名（排序，400 条；返回**规范名**，旧名是别名） |
 | `describe_preset(name)` | `-> dict` | 预设**展开后的规范 JSON**（ciphers/扩展/H2/H3/身份头全展开） |
 | `check_profile(spec)` | `-> dict` | 离线自检：profile JSON / JA3 / JA4 / JA4R / hex → `{ja3,ja3_hash,ja4,wire_len,warnings}` |
 | `GeekTLSError` | 异常类 | 所有失败都是它；`.code` 结构化错误码（`invalid_config`/`request_failed`/…） |
@@ -407,7 +408,7 @@ Session(impersonate=None, *, profile=None, ja3=None, ja4=None, ja4r=None,
 | `identity` | str / dict / `False` | 低层装载（`ja3`/`ja4r`/`clienthello_hex`/不带 identity 的 profile）时的 HTTP 身份：**预设名**（借其 identity 节）/ **头表**（如 `{"User-Agent": …}`）/ `False` 关闭自动兜底。不传时自动借用"最相似内置预设"（见"指纹怎么传"节），并在响应 `warnings` 说明 |
 | `profile_patch` | dict / str(JSON) | 以最终 profile 为底的**增量覆盖**（深合并：对象递归、数组整体替换，与 profile 的 `extends` 同规则）——从预设/抓包出发只改要改的字段（增删扩展、换 ALPN、覆盖身份头…），免去手抄全量 profile；先于身份/载荷兜底生效 |
 | `headers` | dict / list[tuple] | 会话默认请求头（按给定顺序发出） |
-| `proxies` | dict / str | requests 风格；引擎一次只用一个代理 URL（`{"https": ...}` / `{"all": ...}`）。scheme：`http`/`https`（CONNECT 隧道）、`socks5`（本地先解析域名）、`socks5h`（域名交给代理解析）、`socks4`/`socks4a`（仅 IPv4 目标；只有 user id 无口令位，URL 给口令即报错） |
+| `proxies` | dict / str | requests 风格；引擎一次只用一个代理 URL（`{"https": ...}` / `{"all": ...}`）。scheme：`http`（CONNECT 隧道）/ `https`（**先与代理做 TLS 握手**再发 CONNECT；代理证书按系统根校验，`insecure_skip_verify` 时一并放行）、`socks5`（本地先解析域名）、`socks5h`（域名交给代理解析）、`socks4`/`socks4a`（仅 IPv4 目标；只有 user id 无口令位，URL 给口令即报错） |
 | `trust_env` | bool | requests 同名，映射到引擎 `proxy_from_env`：`False` ⇒ 不读 `HTTPS_PROXY`/`ALL_PROXY`，只认显式 `proxies`；默认 `True` 会读，并按 `NO_PROXY` 与回环目标（`localhost`/`127.0.0.1`/`::1`）豁免 |
 | `timeout` | float 秒 / `(connect, read)` | 单值映射到引擎 `timeout_ms`（覆盖"dial+TLS+响应头"）；元组时 connect 进 `timeout_ms`、read 进 `read_timeout_ms`（任一项可为 `None`），请求级可用 `timeout_ms=` 覆盖 |
 | `read_timeout` | float 秒 | 映射到引擎 `read_timeout_ms`：**每次读 body** 的空闲上限（默认 0=不限，与旧行为一致）；请求级可用 `read_timeout_ms=` 覆盖。超时是结构化错误 `code="read_timeout"`，调用线程毫秒级返回，底层连接作废 |
@@ -490,7 +491,7 @@ with Session(impersonate="chrome_154_windows") as s:
 | `ok` | bool | `< 400` 为 True（requests 语义）；对象真值即 `ok` |
 | `reason` | str | 本地按 RFC 9110 映射的短语（非服务端原文） |
 | `headers` | `CaseInsensitiveDict` | 大小写不敏感；保留插入原始大小写 |
-| `raw_headers` | list[tuple] | 原始 (name, value) 顺序视图 |
+| `raw_headers` | list[tuple] | 服务端发来的 (name, value) 列表，**按发送顺序**排列（重复头各占一项；H1 保留头名原始大小写，H2/H3 为线上小写名） |
 | `used_protocol` | str | 实际协商到的协议：`h2` / `h3` / `http/1.1` |
 | `selfcheck` | dict | **本次握手**的自算指纹与比对（见「自校验」） |
 | `url` / `method` / `elapsed` / `encoding` / `apparent_encoding` | — | 请求元信息与编码推断 |
@@ -632,8 +633,8 @@ with Session(impersonate="edge_153_windows", proxies={"https": "http://127.0.0.1
     print(s.get("https://example.com").status_code)   # 3xx 原样返回
 ```
 
-代理支持六种 scheme：`http`/`https`（CONNECT 隧道，带 `user:pass` 即发
-`Proxy-Authorization`）、`socks5`（**本地**先解析域名再交代 IP）、`socks5h`
+代理支持六种 scheme：`http`（CONNECT 隧道）、`https`（先与代理做 TLS 握手再发
+CONNECT；两者带 `user:pass` 即发 `Proxy-Authorization`）、`socks5`（**本地**先解析域名再交代 IP）、`socks5h`
 （域名原样交给**代理**解析）、`socks4`/`socks4a`（老协议：只有 IPv4 目标、
 鉴位只有 user id 没有口令；`4a` 的域名由代理侧解析）。
 `socks5` 遇到解析不出的域名会**直接报错**，不会静默降级成 `socks5h`。
@@ -758,7 +759,7 @@ with Session(impersonate="chrome_154_windows") as s:
 
 ## 预设体系
 
-- **数量与命名**：368 条，`core/profiles/builtin/<name>.json`，**文件名即预设名**，规范是
+- **数量与命名**：400 条，`core/profiles/builtin/<name>.json`，**文件名即预设名**，规范是
   `<家族>_<版本>[_<变体>][_<平台>]`：`chrome_154_windows`、`firefox_156_android`、`okhttp_3_12_12`。
   - **平台后缀能判定就必须写**（windows/macos/linux/android/ios），判不定的留空（工具/App 族）；
   - **Safari 也带 `_macos`**——它同时有 macOS 与 iOS 形态（`safari_18_6_ios`），后缀只允许
@@ -803,7 +804,7 @@ with Session(impersonate="chrome_154_windows") as s:
 
 | 项目 | 栈 / 语言 | TLS 指纹 | H2 帧 + 头序 | H2 HPACK 策略 | H3 / QUIC | 四层 TCP | WebSocket | 预设与证据 | 响应内自校验 |
 |---|---|---|---|---|---|---|---|---|---|
-| **geektls** | Go（c-shared）+ Python / Node / Go 绑定 | ✅ uTLS fork + E1 真机采集链路 | ✅ | ✅ **四档**（generic/chrome/firefox/safari），255/394 预设带值 | ✅ 内层 ClientHello 同 profile + transport params blob 直通；Initial 布局不可控（待 QUIC 栈内化后解锁） | ✅ TTL/MSS/DF/window/wscale：setsockopt 三平台 + **netstack 档**（Linux root，gVisor 栈） | ✅ RFC 6455 + permessage-deflate（握手走指纹链路） | ✅ 394 条 `grade`/`source` 分级：29 自测 / 6 E2i / 8 E2i-u / 351 E3 | ✅ selfcheck + `check_profile` 五入参 |
+| **geektls** | Go（c-shared）+ Python / Node / Go 绑定 | ✅ uTLS fork + E1 真机采集链路 | ✅ | ✅ **四档**（generic/chrome/firefox/safari），255/400 预设带值 | ✅ 内层 ClientHello 同 profile + transport params blob 直通；Initial 布局不可控（待 QUIC 栈内化后解锁） | ✅ TTL/MSS/DF/window/wscale：setsockopt 三平台 + **netstack 档**（Linux root，gVisor 栈） | ✅ RFC 6455 + permessage-deflate（握手走指纹链路） | ✅ 400 条 `grade`/`source` 分级：29 自测 / 6 E2i / 8 E2i-u / 357 E3 | ✅ selfcheck + `check_profile` 五入参 |
 | `bogdanfinn/tls-client`（`hrequests`、`noble-tls`、`tls-client-sharp` 等绑定） | Go `fhttp` + `utls` | ✅ | ✅ | — | ✅ | — | — | 自带 profile 集；**与本项目 E3 覆盖（320 条）无直接来源关系**——E3 的 `source` 逐条指向第三方快照 `profiles/evidence/thirdparty/tls_config-0.0.2`（`TestE3SourceTraceable` 校验），profile 组织形态是同类参照 | — |
 | `lexiforest/curl_cffi`（活跃）/ `lwthiker/curl-impersonate`（原始） | libcurl 补丁 + BoringSSL / NSS | ✅ | ✅ | — | ✅（curl_cffi 新版起） | ❌（libcurl 无 TCP 指纹面） | ✅ | 内置画像 + 自定义指纹；社区节奏最快 | — |
 | `Danny-Dasilva/CycleTLS`、`cycletls_python` | Go `utls` + `fhttp` + `quic-go` | ✅（JA3 可配置） | ✅（fhttp 头序） | — | ✅ | — | ✅ | profile 清单；socks4/5/5h | — |
@@ -832,7 +833,7 @@ with Session(impersonate="chrome_154_windows") as s:
 2. **证据分级**：`grade`（30 自测 / 6 E2i / 8 E2i-u / 320 E3）+ `source` 溯源校验 + E1 真机采集链路 + 语料回归 + 外部 oracle 周检；同类普遍只给一份清单，不区分实测与转写。
 3. **响应内自校验**：本次握手实际发出的 JA3 / JA4 / 扩展序 / GREASE 值直接从响应取，可当回归断言；`check_profile` 支持五种入参离线自检。
 4. **三语言同引擎**：Python / Node / Go 共用同一 C ABI，跨语言 JA4 三方一致，不需要为每种语言重写指纹栈。
-5. **预设结构**：394 条按 `grade` 分层（29 自测可参与严格断言 + 6 E2i / 8 E2i-u 谱系内插 + 351 E3 导入），覆盖浏览器 / App / 工具 / 代理等 29 族，含跨平台同版本一致性断言（`chrome_152` / `chrome_154` 在 macOS / Android / Windows 上 JA4 逐字符相同）。
+5. **预设结构**：400 条按 `grade` 分层（29 自测可参与严格断言 + 6 E2i / 8 E2i-u 谱系内插 + 357 E3 导入），覆盖浏览器 / App / 工具 / 代理等 29 族，含跨平台同版本一致性断言（`chrome_152` / `chrome_154` 在 macOS / Android / Windows 上 JA4 逐字符相同）。
 6. **部署形态**：Go 实现、CGO 只用于构建动态库，产物是单文件动态库 + 平台 wheel，无需 libcurl 补丁链。
 7. **自主化路线**：指纹相关代码路径正向 100% 自有推进（uTLS / fhttp / quic-go-utls 内化裁枝四阶段，见 [docs/plans/2026-09-29-self-contained-roadmap.md](docs/plans/2026-09-29-self-contained-roadmap.md)）；密码学原语（circl / brotli / zstd）按行业共识保留成熟实现，不自写。
 8. **能力面补齐**：WebSocket（wss / ws，握手走指纹链路）+ **明文 `http://`** + Python asyncio + 四编码自动解压 + **命令行入口** + requests 语义面（cookie jar / timeout 元组 / auth / 重定向开关 / 表单编码），与 CycleTLS / curl_cffi / noble-tls 的能力清单逐项对齐（逐库对照见 [docs/10-ecosystem-comparison.md](docs/10-ecosystem-comparison.md)）。
@@ -858,7 +859,7 @@ firefox 档对齐 Firefox 59 抓包（字节级），safari 档为保守近似�
 **自主化进度**（[docs/plans/2026-09-29-self-contained-roadmap.md](docs/plans/2026-09-29-self-contained-roadmap.md)）：
 边界声明与依赖清单已完成；`gvisor.dev/gvisor`（netstack 档）已引入；`core/internal/` 目前只有
 `registry` ⇒ **自主化三项（uTLS 内化改写 / fhttp 裁枝内化 / quic-go-utls 内化）均未开始**，
-"指纹路径 100% 自有"的终态尚未达成。不变量：ABI 签名只增不改、394 预设指纹输出逐比特不变、
+"指纹路径 100% 自有"的终态尚未达成。不变量：ABI 签名只增不改、400 预设指纹输出逐比特不变、
 每阶段全量回归 + L2 nginx 终审。
 
 **能力对齐现状与追赶排期**（差距清单 + 关闭判据 + 明确不做的事）见

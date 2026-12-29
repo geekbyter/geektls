@@ -284,6 +284,7 @@ func main() {
 	outDir := flag.String("out", defaultOutDir, "预设输出目录（-emit 时生效）")
 	emit := flag.Bool("emit", false, "导入生成：把整族缺失条目转成 E3 预设 + 落快照")
 	dry := flag.Bool("dry", false, "预演（不落盘）")
+	includeVersions := flag.Bool("include-versions", false, "额外导入\"同族但主版本号在 builtin 不存在\"的上游条目（真实新版本；主版本已有者仍跳过）")
 	jsonOut := flag.String("json", "", "附写提取明细到该文件（调试用）")
 	flag.Parse()
 
@@ -308,7 +309,7 @@ func main() {
 	}
 
 	if *emit {
-		emitPresets(items, absSrc, absOut, absSnap, *dry)
+		emitPresets(items, absSrc, absOut, absSnap, *dry, *includeVersions)
 		return
 	}
 	report(items)
@@ -390,6 +391,12 @@ func run(dir string, name string, args ...string) (string, error) {
 }
 
 func fam(name string) string {
+	// iOS Safari 是独立于 macOS Safari 的一族：TLS 栈虽同源（WebKit，见 docs/07
+	// §5.5），但平台形态与命名空间不同（builtin 用 *_ios 后缀）。若把它并入
+	// "safari" 族，会被"同族已覆盖"一刀切掉，上游 7 个 iOS 版本永远导不进来。
+	if strings.HasPrefix(name, "safari_ios_") {
+		return "safari_ios"
+	}
 	if i := strings.Index(name, "_"); i > 0 {
 		return name[:i]
 	}

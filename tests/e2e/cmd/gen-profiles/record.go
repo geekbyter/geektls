@@ -147,16 +147,19 @@ func familyH3(family string) *profiles.HTTP3Profile {
 		return &profiles.HTTP3Profile{
 			Enabled:     true,
 			QUICVersion: "0x00000001",
-			// **只列 Config 能生效的键**（core/h3 transportParamsToQUICConfig 只认
-			// max_idle_timeout / initial_max_data / initial_max_streams_* /
-			// initial_max_stream_data_*）。其余键（max_ack_delay / ack_delay_exponent /
-			// active_connection_id_limit / max_udp_payload_size /
-			// max_datagram_frame_size）在 quic-go 里是硬编码的，写了也不生效——
-			// 列出来只会造成"看似可控"的假象，故不列（差距清单见
-			// docs/p4-h3-capability.md）。
-			// 值来自真机实测（Chrome 149 E1，见 docs/07-capability-gaps.md §6.1）：
+			// **只列 core/h3 能生效的键**（transportParamsToQUICConfig 认 max_idle_timeout /
+			// initial_max_data / initial_max_streams_* / initial_max_stream_data_* /
+			// max_udp_payload_size / max_datagram_frame_size）。其余键（max_ack_delay /
+			// ack_delay_exponent / active_connection_id_limit）在 quic-go 里仍是硬编码的，
+			// 写了也不生效——列出来只会造成"看似可控"的假象，故不列
+			// （差距清单见 docs/p4-h3-capability.md）。
+			// 值全部来自真机实测（Chrome 149 E1，profiles/evidence/browsers/
+			// chrome_windows_h3.json 的 transport_params，见 docs/07-capability-gaps.md §6.1）：
 			// initial_max_data = 15728640（原 E4 构造值 10485760 偏小）；
-			// 三个 stream 窗口真机同为 6291456（quic-go 只取一个值，见 H3 capability 文档）。
+			// 三个 stream 窗口真机同为 6291456（quic-go 只取一个值，见 H3 capability 文档）；
+			// max_udp_payload_size = 1472、max_datagram_frame_size = 65536（自 quic-go-utls
+			// fork 把这两项接到 Config 起，core/h3 即可生效——此前这里以"硬编码不生效"
+			// 为由省略，导致生成器产物与内置预设的 http3 节不一致）。
 			TransportParams: map[string]uint64{
 				"max_idle_timeout":                    30000,
 				"initial_max_data":                    15728640,
@@ -165,6 +168,8 @@ func familyH3(family string) *profiles.HTTP3Profile {
 				"initial_max_stream_data_uni":         6291456,
 				"initial_max_streams_bidi":            100,
 				"initial_max_streams_uni":             103,
+				"max_udp_payload_size":                1472,
+				"max_datagram_frame_size":             65536,
 			},
 			// QUIC 内层 CH 形态（实测驱动）：剔 status_request/SCT、补 0x0201、
 			// 不发任何 TLS 层 GREASE（cipher/扩展/group/key_share/version 五处）。

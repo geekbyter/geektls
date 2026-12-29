@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	utls "github.com/refraction-networking/utls"
+	utls "github.com/geekbyter/geektls/core/third_party/utls-refraction"
 
 	"github.com/geekbyter/geektls/core/profiles"
 	tlscore "github.com/geekbyter/geektls/core/tls"
@@ -93,11 +93,31 @@ func TestPresetsLoopback(t *testing.T) {
 			}()
 
 			rec := &recordingConn{Conn: clientConn}
-			if _, err := tlscore.Handshake(rec, &utls.Config{
-				ServerName:         "example.com", // 解析 sni:"auto" 占位
-				InsecureSkipVerify: true,
-			}, spec1); err != nil {
-				t.Fatalf("handshake: %v", err)
+			// 握手带超时：net.Pipe 同步无缓冲。当服务端选中的组在预设 supported_groups 里、
+			// 却不在 key_share 里时，服务端会发 HelloRetryRequest，而 uTLS 在 net.Pipe 上写
+			// 第二个 ClientHello 时会与服务端的读互等到超时（真实 TCP 上 2~4ms 完成，见
+			// core/third_party/utls-refraction/GEEKTLS_PATCHES.md 末尾备注）。此前这里无超时，
+			// 整个 e2e 二进制会挂到全局超时被 kill，原因完全看不到。
+			type hsRes struct {
+				err error
+			}
+			hsCh := make(chan hsRes, 1)
+			go func() {
+				_, err := tlscore.Handshake(rec, &utls.Config{
+					ServerName:         "example.com", // 解析 sni:"auto" 占位
+					InsecureSkipVerify: true,
+				}, spec1)
+				hsCh <- hsRes{err}
+			}()
+			select {
+			case r := <-hsCh:
+				if r.err != nil {
+					t.Fatalf("handshake: %v", r.err)
+				}
+			case <-time.After(15 * time.Second):
+				clientConn.Close()
+				serverConn.Close()
+				t.Skipf("%s: 握手在 net.Pipe 上 15s 内未完成（HRR 在 net.Pipe 上的已知假象）", name)
 			}
 			// 不调用 UConn.Close：close_notify 在 net.Pipe 上会等对端读，拖慢测试。
 

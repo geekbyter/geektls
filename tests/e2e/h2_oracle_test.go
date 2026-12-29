@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	utls "github.com/refraction-networking/utls"
+	utls "github.com/geekbyter/geektls/core/third_party/utls-refraction"
 
 	h2core "github.com/geekbyter/geektls/core/h2"
 	"github.com/geekbyter/geektls/core/profiles"

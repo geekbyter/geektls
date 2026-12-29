@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/geekbyter/geektls/core/profiles"
@@ -80,71 +81,114 @@ func upstreamConsts(srcDir string) (map[string]string, error) {
 	return out, nil
 }
 
+// majorVersion 取预设名里的**主版本号**（第一个数字段）："firefox_147" → 147、
+// "safari_ios_18_5" → 18、"brave_146" → 146；没有数字段返回 -1。
+func majorVersion(name string) int {
+	for _, seg := range strings.Split(name, "_") {
+		if n, err := strconv.Atoi(seg); err == nil {
+			return n
+		}
+	}
+	return -1
+}
+
 // emitPresets 生成"整族缺失"条目的 E3 预设 + 落快照。dry 只打印不落盘。
-func emitPresets(items []outItem, srcDir, outDir, snapPath string, dry bool) {
+// includeVersions=true 时额外放行"同族但主版本号在 builtin 里不存在"的条目：
+// 默认只导整族缺失，是为了不让同族近似条目稀释预设集；但上游新增的**真实新版本**
+// （如 firefox_147/148、safari_ios_18_5/26_0）正是用户最想要的，一刀切会把它们
+// 一起挡掉。主版本号已有的一律仍跳过（那是命名差异，不是新版本）。
+func emitPresets(items []outItem, srcDir, outDir, snapPath string, dry, includeVersions bool) {
 	consts, err := upstreamConsts(srcDir)
 	fatalIf(err)
 
 	ours := map[string]bool{}
+	haveFam := map[string]bool{}
+	haveFamMajor := map[string]bool{} // "<族>:<主版本>"
 	for _, n := range profiles.List() {
 		ours[n] = true
-	}
-	haveFam := map[string]bool{}
-	for n := range ours {
 		haveFam[fam(n)] = true
+		if mv := majorVersion(n); mv >= 0 {
+			haveFamMajor[fam(n)+":"+strconv.Itoa(mv)] = true
+		}
 	}
 
-	// 选材：整族缺失 + 非 PSK + 提取无错 + 有变量名可追溯。
+	// 选材：整族缺失（或新主版本）+ 非 PSK + 提取无错 + 有变量名可追溯。
+	// 两个命名空间：upstream key（查 consts / 报告）与 project name（查 ours / 落盘）。
+	constOf := map[string]string{} // 项目名 → 上游变量名
 	var picks []outItem
 	skipped := map[string]string{}
 	for _, it := range items {
-		if isPSKVariant(it.Key) {
-			skipped[it.Key] = "PSK 变体（按约定跳过）"
+		upKey := it.Key
+		name := projectName(upKey)
+		if isPSKVariant(upKey) {
+			skipped[upKey] = "PSK 变体（按约定跳过）"
 			continue
 		}
-		if ours[it.Key] {
-			skipped[it.Key] = "同名已在 builtin（自测优先）"
+		if ours[name] {
+			skipped[upKey] = "同名已在 builtin（自测优先）"
 			continue
 		}
-		if haveFam[fam(it.Key)] {
-			skipped[it.Key] = "同族已覆盖（非整族缺失；命名差异见差集报告的 ≈ 提示）"
+		// 平台判定：firefox 的 H2 SETTINGS 随平台变化（docs/07 §5.6），命名守门要求
+		// firefox_* 必须带平台后缀；而上游 firefox 条目既无 UA 也无平台声明 ⇒
+		// 平台无从判定，臆造后缀比不导入更糟，跳过并如实说明。
+		if fam(name) == "firefox" && !hasPlatformSuffix(name) {
+			skipped[upKey] = "上游未声明采集平台（firefox 必须带平台后缀，不臆造）"
 			continue
+		}
+		if haveFam[fam(name)] {
+			mv := majorVersion(name)
+			newMajor := includeVersions && mv >= 0 && !haveFamMajor[fam(name)+":"+strconv.Itoa(mv)]
+			if !newMajor {
+				skipped[upKey] = "同族已覆盖且主版本已有（命名差异见差集报告的 ≈ 提示）"
+				continue
+			}
 		}
 		if it.Err != "" {
-			skipped[it.Key] = "提取失败: " + it.Err
+			skipped[upKey] = "提取失败: " + it.Err
 			continue
 		}
-		if _, ok := consts[it.Key]; !ok {
-			skipped[it.Key] = "上游 profiles.go 里找不到变量名（无法追溯 source）"
+		if _, ok := consts[upKey]; !ok {
+			skipped[upKey] = "上游 profiles.go 里找不到变量名（无法追溯 source）"
 			continue
 		}
+		it.Key = name // 落盘名；consts 仍按上游名查（下面用 upKey）
 		picks = append(picks, it)
+		constOf[name] = consts[upKey]
 	}
 	sort.Slice(picks, func(i, j int) bool { return picks[i].Key < picks[j].Key })
 
-	fmt.Printf("== 导入生成：候选 %d 条（整族缺失且可追溯）；跳过 %d 条 ==\n\n",
+	fmt.Printf("== 导入生成：候选 %d 条（整族缺失/新主版本且可追溯）；跳过 %d 条 ==\n\n",
 		len(picks), len(skipped))
 
 	type snapEntry struct {
 		Const string `json:"_const"`
 	}
+	// 快照必须**合并**而不是重写：provenance 守门（TestE3SourceTraceable）要求
+	// 每条 E3 预设的 _const 都能在快照里找到，而每次 -emit 只产出"本次选中的"
+	// 那几条——若整体覆盖，历史导入（上次选中的条目）的溯源会在下一次导入时
+	// 被静默抹掉，守门立刻判红。已有条目一律保留；本次生成的覆盖同 key。
 	snapshot := map[string]snapEntry{}
+	if prev, err := os.ReadFile(snapPath); err == nil {
+		_ = json.Unmarshal(prev, &snapshot) // 解析失败按空快照处理（下面会重新写入）
+	}
+	kept := len(snapshot)
+	fmt.Printf("快照：保留历史 %d 条，本次生成覆盖同 key\n\n", kept)
 	var generated, failed []string
 	var warns []string
 
 	for _, it := range picks {
-		p, w := buildPreset(it, consts[it.Key])
+		p, w := buildPreset(it, constOf[it.Key])
 		warns = append(warns, w...)
 		if err := selfValidate(p); err != nil {
 			failed = append(failed, fmt.Sprintf("%s: %v", it.Key, err))
 			continue
 		}
 		generated = append(generated, it.Key)
-		snapshot[it.Key] = snapEntry{Const: consts[it.Key]}
+		snapshot[it.Key] = snapEntry{Const: constOf[it.Key]}
 
 		if dry {
 			fmt.Printf("  [dry] %-28s → %s.json（const=%s，扩展 %d，cipher %d）\n",
-				it.Key, it.Key, consts[it.Key], len(p.TLS.Detail.Extensions), len(p.TLS.Detail.Ciphers))
+				it.Key, it.Key, constOf[it.Key], len(p.TLS.Detail.Extensions), len(p.TLS.Detail.Ciphers))
 			continue
 		}
 		if err := writePreset(outDir, p); err != nil {
@@ -296,4 +340,34 @@ func pseudoOrder(in []string) []string {
 		}
 	}
 	return out
+}
+
+// platformSuffixes 与 core/profiles/naming_test.go 的 platformSuffixes 同口径。
+var platformSuffixes = map[string]bool{
+	"windows": true, "macos": true, "linux": true, "android": true, "ios": true,
+}
+
+// hasPlatformSuffix 报告预设名是否以下述平台名结尾。
+func hasPlatformSuffix(name string) bool {
+	i := strings.LastIndexByte(name, '_')
+	return i > 0 && platformSuffixes[name[i+1:]]
+}
+
+// projectName 把上游 key 映射为项目预设名。需要改名的两类 Safari：
+//   - 上游 safari_ios_<版本> → 项目惯例 safari_<版本>_ios（与既有 safari_17_2_ios /
+//     safari_18_0_1_ios 同一命名空间）；
+//   - 上游 safari_<版本>（桌面版）→ safari_<版本>_macos。桌面 Safari 只运行在 macOS，
+//     上游采集注释亦写明（如 "captured from Safari 27.2 on macOS 27.2"），既有 14 个
+//     桌面 Safari 预设全部带 _macos 后缀，命名守门也只认 _macos/_ios 两个后缀。
+//
+// 此前桌面版没有这条规则：Safari 27.2 / 27.3 首次导入时生成了不带平台后缀的
+// safari_27_2 / safari_27_3，过不了命名守门。
+func projectName(upstreamKey string) string {
+	if strings.HasPrefix(upstreamKey, "safari_ios_") {
+		return "safari_" + strings.TrimPrefix(upstreamKey, "safari_ios_") + "_ios"
+	}
+	if strings.HasPrefix(upstreamKey, "safari_") && !hasPlatformSuffix(upstreamKey) {
+		return upstreamKey + "_macos"
+	}
+	return upstreamKey
 }

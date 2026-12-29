@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	utls "github.com/refraction-networking/utls"
+	utls "github.com/geekbyter/geektls/core/third_party/utls-refraction"
 	"golang.org/x/net/http2/hpack"
 
 	h2core "github.com/geekbyter/geektls/core/h2"

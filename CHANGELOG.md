@@ -3,117 +3,64 @@
 本项目遵循语义化版本（版本号规则与"四处单一事实源"见 [docs/versioning.md](docs/versioning.md)）。
 更早的发布过程记录见 [docs/plans/2026-09-28-pypi-release-plan.md](docs/plans/2026-09-28-pypi-release-plan.md) §8.5/§8.6。
 
-## 0.2.2（2026-11-18）
+## Unreleased
 
-### 修复
-
-- **FFI 会话关闭释放连接资源**：`gtls_session_close` 在移除 handle 前先调用
-  `Session.Close()`，释放连接池空闲连接与共享 H3 Transport / UDP socket。
-- **连接池与 WebSocket 并发竞争**：`poolEntry.shared` 与 `WSConn.closed` 改为
-  `atomic.Bool`，消除高并发 H2 复用/关闭及 WS 并发 `Recv`/`Close` 下的 Data Race。
-- **`TimeoutMs` 全链路超时补齐**：将超时覆盖扩展至 TLS 握手、SOCKS5/HTTP/SOCKS4
-  代理握手、H1 响应头、WS 101 握手及 H2/H3 等待响应头阶段（响应头到达后立即摘除，
-  不误杀流式 body）；Go 绑定 `NewRoundTripper` 同步透传 `Request.Context()` 取消与
-  Deadline。
-- **H1 流式上传读超时取消链路**：`Upload.Finish()`（H1 分支）改为先包 `newTimeoutReader`
-  再叠 `applyDecompression`，使 `read_timeout_ms` 能触发 `h1Body.abort()`；占位请求方法
-  同步改用 `req.Method`。
-- **流式上传异常中止 ABI（`gtls_request_abort`）**：新增 `Upload.Abort()` 与 FFI
-  `gtls_request_abort`（Python/Node 均兼容旧版动态库降级），上传迭代器中途抛异常时
-  立即复位流/关闭连接，不再误发 `0\r\n\r\n`/`END_STREAM` 并阻塞等响应。
-- **H2 / H3 多值请求头与排序保序**：`h2.DoContext` 与 `doH3` 改用 `Header.Add`
-  保留同名多值头，并对 `HeaderOrderKey` 统一小写及按首次出现去重。
-- **重定向链头部清理与跨源凭据保护**：`301`/`302`/`303` 降级 `GET` 时剥离
-  `Content-Length`/`Content-Type`/`Transfer-Encoding`/`Content-Encoding`；跨源或
-  `https→http` 降级重定向剥离 `Authorization`/`Proxy-Authorization`；超限跳转直接
-  关闭 `Body`。
-- **Latin-1 响应文本转码与 Node 句柄同步**：Go `Response.Text()` 的 ISO-8859-1
-  路径转为合法 UTF-8（修复 `Response.JSON()` 解析失败）；Node `Response` 与
-  `ResponseBody` 共享句柄生命周期，消除重复 `gtls_response_close`。
-
-### 优化
-
-- **`ResolveJA4Preset` 索引缓存**：使用 `sync.Once` 懒构建 `JA4 → 预设列表` 索引，
-  避免每次反查全量解析编译所有内置预设。
-- **单流 Zstd 解压与帧写入合并**：`newZstdReader` 启用 `WithDecoderConcurrency(1)`；
-  H1 `Upload.Write` 与 WebSocket `Send` 对常规分块（`<=256KB`）合并单次 `Write`，
-  减少 TLS record 分片与系统调用开销。
-- **Node `a8 proxy env` 测试环境隔离**：逐键保存并恢复代理环境变量，修复 Node 22
-  下污染后续 `a9` 用例的问题。
-
-## 0.2.1（2026-10-14）
+> 以下为相对线上 0.2.2 的改动，计划随 0.2.3 发布。
 
 ### 新增
 
-- pcap 直导入（三语言绑定）：CLI import-pcap 解析核下沉为 core/pcapimport
-  （CLI 变薄壳，行为与输出零变化，旧测试零改动全绿）；FFI 新增 gtls_import_pcap
-  （加性第 24 个导出，path 优先/data_b64 兜底，CONTRACT-FREEZE #3 已登记）。
-  Python geektls.import_pcap(path 或 data)、Node geektls.importPcap(opts)、
-  Go geektls.ImportPcap/ImportPcapBytes——输出统一 records/skipped 数组，
-  本地实测全绿（Python 4 例 / Node 3 例 / Go 2 例）。
-- **pcap 记录增益（讨论收口轮）**：记录新增 `sni`（server_name(0) 扩展提取，
-  同名/异名多流靠它区分）与 `warnings`（未传 UA 记 `missing_ua`——不能进预设链
-  显性化，TLS 面装载不受影响）；README×3 重构为"**import_pcap → Session 两步
-  直通**"主路径（hex 在变量间传递、不必手抄；`clienthello_hex` 独立入口一笔带过）。
-- Go 绑定便捷参数：NewSessionFromClientHelloHex / NewSessionFromJA3 /
-  NewSessionFromJA4R（透传 core 构造 + NormalizeForReplay；warnings 返回）——
-  此前 Go 是三语言里唯一缺自带指纹入口的。
-- 文档：docs/12 6.1 节、三个绑定 README、v0.2.0/v0.2.1 plan；ja4plus 交叉
-  验收顺延 v0.2.1 T-E。
-
-### 新增（v0.2.1 轮，2026-10-14）
-
-- **HTTP 身份兜底（identity）+ 低层装载载荷借用**（创宇盾案例驱动）：`clienthello_hex=`
-  / `ja3=` / `ja4r=` 等低层装载不带浏览器请求头套件与部分扩展载荷，引擎现按形态
-  **匹配最相似内置预设**（扩展集合/ciphers/ALPN 打分，阈值 0.75，候选只收浏览器形态）
-  并自动补齐——**HTTP 身份**（`identity_auto` 告警说明借了谁；不补身份头时请求会以
-  Go 默认 UA 上线，被云 WAF 的精准访问控制一眼拦，实测 403→404）与 **ja3/ja4r 扩展
-  载荷**（`payload_borrowed` 告警；入口自带信息保留、41 归位扩展末尾、key_share 组按
-  supported_groups 过滤、相似度不足不借并如实告警）。显式控制 `identity=`（预设名 /
-  头表 / `false`），三绑定同名参数；**兜底在克隆 profile 上生效，不污染调用方对象**。
-- **`profile_patch`（增量指纹覆盖）**：以最终 profile 为底的 JSON 深合并（对象递归、
-  数组整体替换，与 `extends` 同规则）、未知字段报错、先于兜底生效；三绑定同名参数。
-  （实测：运行时剔除 51764，线上 JA4 a/c 段随之改变。）
-- **SSE 客户端（Python）**：`Session.sse(url, last_event_id=…)` / `Response.iter_sse()` /
-  模块级 `geektls.sse()`——按 HTML 规范解析（行分隔 `\r\n`/`\n`/`\r`、空行派发、多行
-  data、`event/id/retry`、注释、NUL id 忽略、EOF 丢弃挂起）；事件对象 `SSEEvent(...)`。
-  Node/Go 待同步。
-- **multipart/form-data 上传（Python）**：`Multipart` 构造器（`add_part` / `from_list`，
-  同名 part 可重复）+ `request(..., multipart=mp)`；`data=` 的 dict/元组列表尾随并入；
-  浏览器形态 boundary（`----WebKitFormBoundary`+16 位随机）；`content-type` 由构造器接管。
-- **selfcheck 增加 HTTP 层**（`user_agent` / `header_count` / `go_default_ua`，每请求填充；
-  无 UA 且未显式关闭身份时挂 `http_identity` 告警）；三绑定同构（ABI 不动）。
-- **`profiles.DiffClientHellos(aHex, bHex)`**（对拍工具入库）：掩码 GREASE 随机项后逐项
-  对比两份 ClientHello；扩展**长度**逐项对齐（ECH/padding 这类"长度即特征"的差异不漏）、
-  按语义字段比结构。
-- **chrome_155_windows 补 tcp 节** `{ttl:128, mss:1460}`（用户真机 pcap 2026-10-14；
-  证据归档 `profiles/evidence/browsers/chrome_155_windows_pcap.json`，含装载重放对拍
-  逐字符一致与"逐连接扩展洗牌"的同 pcap 三流实证）。
+- **响应头保留服务端原始顺序**：`Response.Headers` 此前由 `http.Header`（map）迭代
+  构建，同一响应每次拿到的头序都不同。现在 H1 / H2 / H3 三条路径都按服务端发送顺序
+  返回：H1 同时保留头名的原始大小写，H2/H3 为线上的小写名。`Header()` /
+  `HeaderValues()` 与各绑定的 `headers[...]`、`header(...)` 仍大小写不敏感，不受影响；
+  Python 的 `raw_headers` 因此成为服务端头序的忠实视图。
+  为此在 fhttp、quic-go-utls 两个 vendor fork 里各加了一处改动，均登记在各自的
+  `GEEKTLS_PATCHES.md`。
+- 新增预设 `safari_27_2_macos`、`safari_27_3_macos`（E3，来源 tls-client 上游
+  2026-12-26 的采集）。内置预设共 400 条。上游快照同步刷新到提交 `00ae7696`。
+- 生成器与内置预设对齐：`gen-profiles` 的 H3 节现输出 `max_udp_payload_size` /
+  `max_datagram_frame_size`（Chrome 149 实测值）。新增守门测试「内置预设 == 生成器
+  产物」。
+- TCP 侧 uTLS 内联为 vendor fork（`core/third_party/utls-refraction`，基线 v1.8.2），
+  与另外三个 fork 的做法一致；`version()["utls"]` 的 TCP 侧条目随之显示为
+  `(in-tree)`。
 
 ### 修复
 
-- **`import-pcap` 的 pcapng 时间戳**：读 IDB `if_tsresol` 按分辨率换算（Wireshark 4.6
-  常写 9 = 纳秒）——此前 `captured_at` 会产出 58754 年（真实抓包已复验）。
-- **`FromJA4R` 的 a 段扩展计数校验**：按 JA4 规范计数"含 SNI/ALPN"（exts 段不含，
-  由 d/i 标志与 ALPN 码承载）——此前真实 ja4r 一律误报 `count_mismatch`。
-- **Python `json=` 紧凑分隔符**：`separators=(",", ":")` 对齐浏览器 `JSON.stringify`
-  的线上字节（硬编码、无开关；创宇盾 query 端点实测 403→200）。
+- **多 key_share 预设握手失败**：上游 uTLS 只保留第一个 key_share 的私钥，服务端选中
+  后面的 P-256/P-384/P-521 时握手报 `tls: invalid server key share`。Go 1.26+ 服务端的
+  默认曲线偏好会直接触发，内置集里 `curl_8_14_1_2`、`curl_8_16_0`、
+  `powershell_5_1_26100_6899_zh_cn`、`powershell_7_5_3` 四条必然失败。已在内联的 fork
+  里为每个 share 按组保留私钥；全部 36 条同类预设现已通过真实握手测试。
+- `check_profile` 的 `wire_len` 修正两处估算错误：扩展长度曾被重复计算，结果恒偏大
+  约 1.4KB；key_share 长度估算表缺 X25519Kyber768Draft00，Chrome 101–120 时代的预设
+  少算 1216 字节并影响 padding 判定。修正后与 e2e 实测的 ClientHello record 长度一致。
+- 跨域重定向时 `Authorization`、`Cookie` 等敏感请求头未被剥离。
+- `https://` 代理未先与代理端完成 TLS 握手就发送 CONNECT。
+- Node 绑定在会话关闭后调用 `request()` / `websocket()` 不报错。
+- 开启读超时时，每次读取 body 都新建一个与读块等大的缓冲和一个定时器；现改为复用，
+  64KB 读块下每次读取的内存分配从约 66KB 降到 51 字节。
 
-### 变更（行为默认改变）
+### 变更
 
-- 低层装载（hex / ja3 / ja4r / 无 identity 的自定义 profile）的**请求头形态**：不再
-  裸奔 Go 默认 UA，而是自动借用最相似预设的浏览器身份；要旧行为用 `identity=False`。
-- 文档：**仓库根 README**（PyPI 页面源——构建期由 release 流程 `cp` 成
-  `bindings/python/README.md`，故本轮改动落在根 README）与三绑定 README 同步本轮能力
-  （低层装载自动兜底 / identity / `profile_patch` / multipart / SSE）；docs/12 §3
-  补"低层装载的自动兜底"。
+- `check_profile` 不再对"key_share 含多个经典曲线"的预设报
+  `key_share_single_key_limitation`，因为该限制已经修复。
+- HTTP/1.1 响应头的名字保留服务端的原始大小写，不再是 `Content-Type` 这种固定形式。
 
-### 测试
+### 文档
 
-- Go 绑定三入口回环（`bindings/golang/loopback_test.go`）：hex/ja3/ja4r → 本地 HTTPS
-  真实请求 → selfcheck 与期望逐字符一致（`JA3Match` / `JA4Match`）。
-- Python e2e `tests/e2e/python/test_sse.py`（SSE 全形态）；profiles 新增
-  match / borrow / diff / patch 单测；pcapimport 纳秒分辨率用例。
+- 同步 fork 的现状说明（架构、维护、许可证与各 fork 的 `GEEKTLS_PATCHES.md`），
+  预设数量等数字与代码对齐。
+
+## 0.2.2（2026-11-18）
+
+> 本地的这一份更新日志未随远端同步，以下三个版本的逐条内容请以远端仓库的
+> `CHANGELOG.md` 与 GitHub Release 页面为准。发版前把远端对应段落合并回这里。
+
+## 0.2.1（2026-10-14）
+
+## 0.2.0（2026-10-09）
+
 
 ## 0.1.9（2026-10-09）
 

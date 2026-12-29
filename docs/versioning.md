@@ -2,9 +2,9 @@
 
 ## 版本号
 
-- **core/bindings 统一语义化版本**：`0.1.9`（当前）。
+- **core/bindings 统一语义化版本**：`0.2.3`（当前）。
 - **四处**单一事实源（发布时四处必须同步；升级流程见 docs/maintenance.md）：
-  - core：`core/version/version.go`（`Core = "0.1.9"`，`gtls_version()` 输出）
+  - core：`core/version/version.go`（`Core = "0.2.3"`，`gtls_version()` 输出）
   - Python：`bindings/python/pyproject.toml`（`version`）
   - Node：`bindings/nodejs/package.json`（`version`）
   - Python 包内：`bindings/python/geektls/__init__.py`（`__version__`）
@@ -17,15 +17,19 @@
 
 - **ABI 只增不改**（docs/02-ffi-abi.md §4）：新增函数追加到函数表尾部；
   不删不改签名。破坏性变更升 `abi` 号，旧函数保留一个周期。
-- 当前 `abi = 1`，与包版本 `0.1.9` 无锁定关系——abi 升位只在 ABI 破坏时发生。
+- 当前 `abi = 1`，与包版本 `0.2.3` 无锁定关系——abi 升位只在 ABI 破坏时发生。
 - **绑定启动核对 abi**：三语言绑定的 `version()` 已断言 `abi == EXPECTED_ABI`
   （不匹配报清晰错误——这是 noble-tls 用户最常见的坑，动态库与包错配）。
 - **core 版本核对**：绑定在 `version()` 里同时回读 `core` 字段；建议上层应用
   在升级动态库后断言绑定声明的 `MIN_CORE`（当前不强制，0.1.x 阶段 ABI 内
   兼容；1.0 起把 core 版本也纳入硬校验）。
-- **`utls` 字段 = 指纹栈溯源**（2026-09-29 接线）：报告动态库里实际链接的
-  uTLS / fhttp / quic-go-utls 版本，由二进制 build info 推导（`core/version.UTLSVersion`），
-  本地 replace 的 vendor fork 显示为 `v0.6.9 => ./third_party/fhttp`；取不到时为空串。
+- **`utls` 字段 = 指纹栈溯源**（2026-09-29 接线）：报告动态库里实际链接的指纹栈
+  （`core/version.UTLSVersion`）。四个 vendor fork（`utls-refraction`、`utls-bogdanfinn`、
+  `fhttp`、`quic-go-utls`）都已**内联进 core 模块**（`core/third_party/*`，无独立
+  go.mod / replace），因此不在 build info 的 Deps 里，显示为
+  `geekbyter/geektls/core/third_party/<fork> (in-tree)`——版本随 core 一同发布；各 fork
+  的上游基线版本与本地改动登记在各目录的 `GEEKTLS_PATCHES.md`。若将来某个 fork 改回
+  外部模块，这里会自动改为报告其 build info 里的版本；取不到时为空串。
   它与 `LICENSES.md` 登记的版本/commit 互为运行时与静态两面——自主化 SC-1~SC-3 完成后，
   这条字段会变成"自有代码 + 上游基线"的形态，是那条迁移最直接的观测点。
 
@@ -67,7 +71,7 @@
 
 1. **平时**：面向用户的变更写进 `CHANGELOG.md` 的 `## Unreleased` 段；代码 push 到 main
    （CI 照常跑测试，不发任何渠道）。
-2. **发版**：**Actions → release → Run workflow → 填版本号**（如 `0.1.9`，不带 v）。
+2. **发版**：**Actions → release → Run workflow → 填版本号**（如 `0.2.3`，不带 v）。
    该 workflow 自动完成全部动作：
    - 四处版本源同步（`core/version.go` / `pyproject.toml` / `package.json` / `__init__.py`）
      + `## Unreleased` 归并为 `## <版本>（日期）`；

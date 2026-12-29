@@ -1,6 +1,7 @@
 package http3
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -304,4 +305,22 @@ func processTrailers(rsp *http.Response) {
 		}
 	}
 	delete(rsp.Header, "Trailer")
+}
+
+// geektls patch: 响应头顺序保留的调用方接口。
+//
+// http.Header 是 map，响应头的原始顺序在解析时丢失。调用方把一个 *HeaderOrderSink
+// 放进请求的 Context（用 WithHeaderOrderSink），RoundTrip 返回后即可从 Sink.Fields
+// 读到服务端发送响应头字段的**原始顺序**（含伪头 :status；重复头各占一项）。
+// 不放 Sink 时行为与上游完全一致（不分配、不保留）。
+type HeaderOrderSink struct {
+	Fields []qpack.HeaderField
+}
+
+type headerOrderSinkKey struct{}
+
+// WithHeaderOrderSink 返回带 HeaderOrderSink 的 Context，以及该 Sink 本身。
+func WithHeaderOrderSink(ctx context.Context) (context.Context, *HeaderOrderSink) {
+	sink := &HeaderOrderSink{}
+	return context.WithValue(ctx, headerOrderSinkKey{}, sink), sink
 }

@@ -15,6 +15,14 @@ package engine
 // 超时后本次读取已消耗的字节不可恢复（与 requests / curl 的 read timeout 同
 // 语义：连接就此作废，不做"续读"）。被放弃的 goroutine 只写它自己的缓冲，
 // 不碰调用方传进来的 buf —— 否则 FFI 那边早就返回的 C 缓冲区会被事后写入。
+//
+// 每次 Read 的开销控制在三样可复用的东西上（见下面的字段注释）：
+//   - 定时器：用一个 *time.Timer 反复 Reset，**不再用 time.After**——time.After 的
+//     定时器要到超时时长过去才回收，读一个大 body 会同时挂住成千上万个；
+//   - 中转缓冲：按需增长后跨次复用，不再每次 Read 都按调用方的读块大小分配
+//     （FFI 直接把调用方的 C 缓冲区传进来，通常 64KB 起）；
+//   - 结果 channel：从 sync.Pool 取。
+// goroutine 仍是每次 Read 一个——它就是"阻塞读取可被放弃"的实现本体，不池化。
 
 import (
 	"errors"
@@ -40,9 +48,21 @@ type timeoutReader struct {
 	rc       io.ReadCloser
 	cancel   func() error // 作废读取（可能是 Close，也可能是 abort）
 	d        time.Duration
+	timer    *time.Timer // 首次 Read 时创建，之后反复 Reset
+	buf      []byte      // 中转缓冲：按需增长，跨次复用
 	mu       sync.Mutex
 	timedOut bool
 	closed   bool
+}
+
+// readResult 是读取 goroutine 交回的结果；连同一个带缓冲的 channel 一起池化。
+type readResult struct {
+	n   int
+	err error
+}
+
+var readResultChanPool = sync.Pool{
+	New: func() any { return make(chan readResult, 1) },
 }
 
 // newTimeoutReader 给 body 挂读取超时；d<=0 时原样返回（零开销，默认路径不变）。
@@ -68,28 +88,53 @@ func (r *timeoutReader) Read(p []byte) (int, error) {
 		r.mu.Unlock()
 		return 0, http.ErrBodyReadAfterClose
 	}
+	if len(p) == 0 {
+		// 与 io.Reader 约定一致：零长读不消耗底层、不计超时。
+		r.mu.Unlock()
+		return 0, nil
+	}
+	if r.timer == nil {
+		r.timer = time.NewTimer(r.d)
+	}
+	// 中转缓冲只增不减：上一次用过的这一份若已够大就直接复用。
+	if cap(r.buf) < len(p) {
+		r.buf = make([]byte, len(p))
+	}
+	buf := r.buf[:len(p)]
 	r.mu.Unlock()
 
-	type result struct {
-		n   int
-		err error
-	}
-	buf := make([]byte, len(p))
-	ch := make(chan result, 1)
+	ch := readResultChanPool.Get().(chan readResult)
 	go func() {
 		n, err := r.rc.Read(buf)
-		ch <- result{n, err}
+		ch <- readResult{n, err}
 	}()
 
+	// 复用同一个定时器：先停掉并排空可能已触发的值，再重新计时。
+	if !r.timer.Stop() {
+		select {
+		case <-r.timer.C:
+		default:
+		}
+	}
+	r.timer.Reset(r.d)
 	select {
 	case v := <-ch:
+		if !r.timer.Stop() {
+			select {
+			case <-r.timer.C:
+			default:
+			}
+		}
+		readResultChanPool.Put(ch)
 		copy(p, buf[:v.n])
 		return v.n, v.err
-	case <-time.After(r.d):
+	case <-r.timer.C:
 		r.mu.Lock()
 		r.timedOut = true
 		r.mu.Unlock()
 		// 作废底层把 goroutine 放出来（它之后只写 buf，不影响调用方）。
+		// 注意 channel 不归还池：被放弃的 goroutine 稍后还会往里写一次，
+		// 归还会让另一个 Read 读到这次的结果。
 		_ = r.cancel()
 		return 0, ErrReadTimeout
 	}
@@ -103,6 +148,9 @@ func (r *timeoutReader) Close() error {
 		return nil
 	}
 	r.closed = true
+	if r.timer != nil {
+		r.timer.Stop()
+	}
 	if r.timedOut {
 		return nil // 底层在超时那一刻已经关掉了
 	}

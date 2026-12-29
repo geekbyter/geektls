@@ -439,6 +439,10 @@ func (c *ClientConn) sendRequestBody(str *RequestStream, body io.ReadCloser, con
 
 func (c *ClientConn) doRequest(req *http.Request, str *RequestStream) (*http.Response, error) {
 	trace := httptrace.ContextClientTrace(req.Context())
+	// geektls patch: 调用方要保留响应头顺序时，让 ReadResponse 填充字段表。
+	if _, ok := req.Context().Value(headerOrderSinkKey{}).(*HeaderOrderSink); ok {
+		str.responseHeaderOrderWanted = true
+	}
 	var sendingReqFailed bool
 	if err := str.sendRequestHeader(req); err != nil {
 		traceWroteRequest(trace, err)
@@ -503,6 +507,11 @@ func (c *ClientConn) doRequest(req *http.Request, str *RequestStream) (*http.Res
 	connState := c.conn.ConnectionState().TLS
 	res.TLS = &connState
 	res.Request = req
+	// geektls patch: 调用方在 req.Context() 里放了 HeaderOrderSink 时，把响应头的
+	// 原始顺序交回去（见 headers.go 的 HeaderOrderSink 说明）。
+	if sink, ok := req.Context().Value(headerOrderSinkKey{}).(*HeaderOrderSink); ok && sink != nil {
+		sink.Fields = str.ResponseHeaderFields
+	}
 	return res, nil
 }
 

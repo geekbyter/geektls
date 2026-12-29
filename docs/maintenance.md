@@ -28,7 +28,7 @@
 3. `go test ./tests/e2e/ -run 'TestPresetsLoopback|TestH2FrameCapture'`
    （L1 字节级）。
 4. `GEEKTLS_ORACLE_PRESETS=<新预设名> go test -tags external ./tests/e2e/ -run TestExternalOracle`
-   （只打这一条，别为入库一个预设把 394 条全推给第三方 oracle）。
+   （只打这一条，别为入库一个预设把 400 条全推给第三方 oracle）。
 5. `profiles/evidence/README.md` 表格补行（等级/依据/日期）。
 
 ## 外部 oracle 与实测闭环（nightly CI）
@@ -50,7 +50,7 @@ README 里"✅ 实测 MATCH"这类结论在 `ci.yml` 中**全部是 skip 态**�
 # 注意：core / tests/e2e / bindings/golang 是**各自独立的 module**（没有 go.work，根目录没有
 # go.mod），所以必须 cd 进去跑，`go test ./tests/e2e/` 在仓库根会直接报 "main module" 错。
 
-# TLS + H2 oracle：子集用 GEEKTLS_ORACLE_PRESETS（逗号分隔，支持 chrome_* 通配；不设=全量 394 条）
+# TLS + H2 oracle：子集用 GEEKTLS_ORACLE_PRESETS（逗号分隔，支持 chrome_* 通配；不设=全量 400 条）
 # 默认只打印 MATCH/DIFF（V-3：oracle 自己的解析口径可能变）；CI 里加 ASSERT=1 让 DIFF 判红
 (cd tests/e2e && GEEKTLS_ORACLE_PRESETS="chrome_154_windows,edge_153_windows,firefox_156_windows,safari_18_macos,opera_122_windows,chrome_150,chrome_154_macos" \
   GEEKTLS_ORACLE_ASSERT=1 go test -tags external . -run 'TestExternalOracle$|TestExternalOracleH2' -v)
@@ -69,13 +69,24 @@ make build && (cd tests/e2e && go build -o ../../build/echo-server$(go env GOEXE
 
 ## fork rebase 流程
 
-- **vendor fork**：`core/third_party/quic-go-utls`（replace 落地）。
-  升级步骤：`third_party/quic-go-utls/GEEKTLS_PATCHES.md` §升级流程——
-  覆盖源码 → 重打 6 处 patch（`geektls patch` 锚点可 grep）→ 跑
-  `TestQUICInitialSniff` + `TestQUICHelloBisect` 回归。
-- **上游 pin**：refraction-networking/utls（go.mod pin v1.8.2）、
-  bogdanfinn/fhttp v0.6.9、bogdanfinn/utls v1.7.8-barnius（跟随 fhttp）。
-  升级时先跑 `go test ./...` 全模块 + L1 矩阵再谈。
+- **vendor fork（4 个，均内联在 `core/third_party/`，import 路径改写为
+  `github.com/geekbyter/geektls/core/third_party/<fork>`，无独立 go.mod / replace）**：
+
+  | 目录 | 上游基线 | 作用 | 改动登记 |
+  |---|---|---|---|
+  | `utls-refraction` | refraction-networking/utls v1.8.2 | TCP 侧 ClientHello spec 引擎 | `GEEKTLS_PATCHES.md`（patch #1 多 key_share 逐组私钥） |
+  | `utls-bogdanfinn` | bogdanfinn/utls v1.7.8-barnius | QUIC 内层 TLS（随 quic-go-utls） | `GEEKTLS_PATCHES.md` |
+  | `fhttp` | bogdanfinn/fhttp v0.6.9 | H2 帧层 + HPACK | `GEEKTLS_PATCHES.md` |
+  | `quic-go-utls` | bogdanfinn/quic-go-utls（quic-go fork） | QUIC + H3 | `GEEKTLS_PATCHES.md`（#7 ~ #11） |
+
+  升级步骤（每个 fork 相同）：按该目录 `GEEKTLS_PATCHES.md` §升级流程——
+  用新版模块缓存覆盖源码（保留该文件与 `geektls_*_test.go`）→ 全目录改写 import 路径 →
+  重打登记的全部 patch（`grep -rn 'geektls patch\|GEEKTLS PATCH'` 定位锚点）→ 跑该文件
+  列出的回归测试。
+- **上游基线不再经 go.mod 引用**：四个 fork 内联后 `core/go.mod` 不再直接依赖上表中的
+  上游模块（`tests/e2e` 仍以 indirect 形式带入 refraction uTLS，供第二指纹预言机使用）。
+  升级某个 fork = 替换该目录源码并重打 patch。升级后先跑
+  `go test $(go list ./... | grep -v third_party/)` + e2e 的 L1 矩阵再谈。
 
 ## 情报源清单
 

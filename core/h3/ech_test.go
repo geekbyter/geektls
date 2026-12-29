@@ -5,8 +5,8 @@ import (
 
 	utlsb "github.com/geekbyter/geektls/core/third_party/utls-bogdanfinn"
 	utlsbDicttls "github.com/geekbyter/geektls/core/third_party/utls-bogdanfinn/dicttls"
-	utls "github.com/refraction-networking/utls"
-	utlsdicttls "github.com/refraction-networking/utls/dicttls"
+	utls "github.com/geekbyter/geektls/core/third_party/utls-refraction"
+	utlsdicttls "github.com/geekbyter/geektls/core/third_party/utls-refraction/dicttls"
 )
 
 // TestECHGreasePayloadShape 钉住 ECH GREASE 合成负载的结构（真实抓包实证）：

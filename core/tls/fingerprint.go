@@ -15,7 +15,7 @@ import (
 	"sort"
 	"strings"
 
-	utls "github.com/refraction-networking/utls"
+	utls "github.com/geekbyter/geektls/core/third_party/utls-refraction"
 )
 
 // ja3LegacyVersion uTLS 线上 legacy_version 恒为 0x0303（TLS 1.3 时代的兼容值），

@@ -6,15 +6,22 @@ package engine
 
 import (
 	"bufio"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // socksHello 是一次 SOCKS 握手的解析结果。
@@ -302,4 +309,65 @@ func (p *connectProxy) handle(c net.Conn) {
 	go func() { io.Copy(up, c); up.Close() }()
 	io.Copy(c, up)
 	c.Close()
+}
+
+// startTLSConnectProxy 是 **https://** 代理的服务端：监听套接字先做 TLS 握手，
+// 之后才是 CONNECT。代理侧记录握手是否成功——引擎若仍按明文发 CONNECT，
+// 这里的 ServerHandshake 会失败，测试据此判定（这正是修复前后的可区分证据）。
+func startTLSConnectProxy(t *testing.T) (*connectProxy, *sync.Map) {
+	t.Helper()
+	cert, err := selfSignedProxyCert()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &connectProxy{addr: ln.Addr().String()}
+	handshakes := &sync.Map{} // conn remote addr -> "ok" / error string
+	tlsCfg := &tls.Config{Certificates: []tls.Certificate{cert}}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				tc := tls.Server(c, tlsCfg)
+				if err := tc.Handshake(); err != nil {
+					handshakes.Store(c.RemoteAddr().String(), "handshake: "+err.Error())
+					c.Close()
+					return
+				}
+				handshakes.Store(c.RemoteAddr().String(), "ok")
+				p.handle(tc)
+			}(c)
+		}
+	}()
+	t.Cleanup(func() { ln.Close() })
+	return p, handshakes
+}
+
+// selfSignedProxyCert 生成一张回环用的自签代理证书。
+func selfSignedProxyCert() (tls.Certificate, error) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(time.Now().UnixNano()),
+		Subject:      pkix.Name{CommonName: "geektls-test-proxy"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+		DNSNames:     []string{"localhost"},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil
 }

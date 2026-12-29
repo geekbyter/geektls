@@ -204,14 +204,8 @@ func cmdCheckProfile(args []string, stdout, stderr io.Writer) int {
 		return usageErr(stderr, "check-profile 需要一个入参（预设名 / ja3: / ja4: / ja4r: / hex）")
 	}
 	input := rest[0]
-	// 预设名也是一种合法入参：CheckProfile 只吃 profile JSON / JA3 / JA4 / JA4R /
-	// hex，所以名字先展开成规范 JSON（与 describe 同一份）——`check-profile chrome_133`
-	// 与 `geektls describe chrome_133 | ...` 的语义由此一致。
-	if _, err := profiles.Get(input); err == nil {
-		if b, derr := profiles.Describe(input); derr == nil {
-			input = string(b)
-		}
-	}
+	// 预设名也是合法入参：名字展开已在 tlscore.CheckProfile 里统一处理（与三语言
+	// 绑定同一入口），这里不必再单独 Describe 一遍。
 	res, err := tlscore.CheckProfile(input)
 	if err != nil {
 		fmt.Fprintf(stderr, "geektls: %v\n", err)

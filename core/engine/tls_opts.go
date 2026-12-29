@@ -16,7 +16,7 @@ import (
 	"strings"
 
 	utlsb "github.com/geekbyter/geektls/core/third_party/utls-bogdanfinn"
-	utls "github.com/refraction-networking/utls"
+	utls "github.com/geekbyter/geektls/core/third_party/utls-refraction"
 )
 
 // certMaterial 空（nil）= 完全走系统默认：系统根证书 + 不发客户端证书。

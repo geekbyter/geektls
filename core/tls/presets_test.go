@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	utls "github.com/refraction-networking/utls"
+	utls "github.com/geekbyter/geektls/core/third_party/utls-refraction"
 
 	"github.com/geekbyter/geektls/core/profiles"
 )

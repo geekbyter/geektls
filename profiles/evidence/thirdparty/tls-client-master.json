@@ -1,4 +1,7 @@
 {
+  "brave_146": {
+    "_const": "Brave_146"
+  },
   "cloudscraper": {
     "_const": "CloudflareCustom"
   },
@@ -64,6 +67,24 @@
   },
   "okhttp4_android_9": {
     "_const": "Okhttp4Android9"
+  },
+  "safari_17_0_ios": {
+    "_const": "Safari_IOS_17_0"
+  },
+  "safari_18_0_ios": {
+    "_const": "Safari_IOS_18_0"
+  },
+  "safari_18_5_ios": {
+    "_const": "Safari_IOS_18_5"
+  },
+  "safari_26_0_ios": {
+    "_const": "Safari_IOS_26_0"
+  },
+  "safari_27_2_macos": {
+    "_const": "Safari_27_2"
+  },
+  "safari_27_3_macos": {
+    "_const": "Safari_27_3"
   },
   "zalando_android_mobile": {
     "_const": "ZalandoAndroidMobile"

@@ -38,7 +38,7 @@ int      gtls_session_close(uint64_t session);
 
 #### 代理形态与已知边界（A8）
 
-`proxy` 支持的 scheme：`http`/`https`（CONNECT 隧道，`user:pass` → `Proxy-Authorization`）、
+`proxy` 支持的 scheme：`http`（CONNECT 隧道，`user:pass` → `Proxy-Authorization`）/ `https`（先与代理做 TLS 握手再发 CONNECT）、
 `socks5`（本地解析域名后交代理解 IP）、`socks5h`（域名交给代理）、`socks4`/`socks4a`
 （RFC 1928 之前的老协议：**只有 IPv4 目标**（IPv6 直接报错），鉴位只有 NUL 结尾的
 user id、**没有口令**（URL 里给口令会在建会话时就报错，不会静默丢掉当匿名请求）；

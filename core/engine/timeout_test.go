@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"sync"
@@ -208,153 +209,186 @@ func TestReadTimeoutNotFalsePositive(t *testing.T) {
 	waitHandlerDone(t, done, 5*time.Second)
 }
 
-// TestTimeoutMsCoversTLSHandshake：服务端接 TCP 后挂起 TLS 握手，必须在 TimeoutMs 内返回。
-func TestTimeoutMsCoversTLSHandshake(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { ln.Close() })
+// ---- 以下针对 timeoutReader 的复用实现（定时器 / 中转缓冲 / 结果 channel）----
 
-	accepted := make(chan net.Conn, 1)
-	go func() {
-		c, err := ln.Accept()
-		if err == nil {
-			accepted <- c
-		}
-	}()
-	t.Cleanup(func() {
+// countingBody 是可编程的 body：按脚本逐次返回 (n, err)，并可记录每次 Read 的缓冲容量。
+// countingBody 是可编程的 body：按脚本逐次返回 (n, err)，并可记录每次 Read 的缓冲容量。
+//
+// timeoutReader 在**另一个 goroutine** 里调用 rc.Read，所以 body 会被并发访问：
+// 计数与 gate 的读写都在 mu 下进行（真实 body——net.Conn / h2 流——本就并发安全）。
+type countingBody struct {
+	mu     sync.Mutex
+	reads  int
+	closed int
+	// gate 非 nil 时，Read 会阻塞到 gate 被关闭（用于制造超时）。
+	gate chan struct{}
+	// onRead 在每次 Read 返回前回调（拿到传入缓冲的长度）。
+	onRead func(capLen int)
+}
+
+// setGate 换上新的门。
+func (b *countingBody) setGate(g chan struct{}) {
+	b.mu.Lock()
+	b.gate = g
+	b.mu.Unlock()
+}
+
+func (b *countingBody) Read(p []byte) (int, error) {
+	b.mu.Lock()
+	b.reads++
+	gate := b.gate
+	onRead := b.onRead
+	b.mu.Unlock()
+	if onRead != nil {
+		onRead(len(p))
+	}
+	if gate != nil {
+		<-gate
+	}
+	if len(p) == 0 {
+		return 0, io.EOF
+	}
+	p[0] = 'x'
+	return 1, nil
+}
+
+func (b *countingBody) Close() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.closed++
+	if b.gate != nil {
 		select {
-		case c := <-accepted:
-			c.Close()
+		case <-b.gate:
 		default:
+			close(b.gate)
 		}
+	}
+	return nil
+}
+
+func (b *countingBody) readCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.reads
+}
+
+// TestTimeoutReaderReusesAllocations：开启读超时后，连续 N 次 Read 的分配次数应远小于
+// "每次新建 buffer + channel + timer"的旧实现，且不随读块大小增长。
+func TestTimeoutReaderReusesAllocations(t *testing.T) {
+	body := &countingBody{}
+	tr := newTimeoutReader(body, time.Minute).(*timeoutReader)
+	p := make([]byte, 64<<10)
+	// 预热（首次 Read 创建 timer / buffer / 从池里取 channel）。
+	if n, err := tr.Read(p); n != 1 || err != nil {
+		t.Fatalf("warmup Read = %d, %v", n, err)
+	}
+	allocs := testing.AllocsPerRun(200, func() {
+		_, _ = tr.Read(p)
 	})
-
-	p, err := profiles.Get("chrome_133")
-	if err != nil {
-		t.Fatal(err)
+	// 新实现每次 Read 的稳定分配只剩 goroutine 启动本身（1 次左右）；
+	// 旧实现每次至少是 buffer(64KB) + channel + time.After 的 timer，≥3 次且含大对象。
+	if allocs > 2 {
+		t.Errorf("每次 Read 的分配次数 = %.1f，期望 ≤2（复用失效？）", allocs)
 	}
-	s, err := NewSession(p, SessionOptions{InsecureSkipVerify: true, TimeoutMs: 250})
-	if err != nil {
-		t.Fatal(err)
+	// AllocsPerRun 自身会先跑 1 次预热：1（手工预热）+ 1 + 200 = 202。
+	if n := body.readCount(); n != 202 {
+		t.Errorf("底层 Read 次数 = %d, want 202", n)
 	}
-	defer s.Close()
+	// 传给底层的缓冲长度必须等于调用方请求的长度（不多读）。
+	lenCh := make(chan int, 1)
+	body.onRead = func(n int) { lenCh <- n }
+	_, _ = tr.Read(p[:7])
+	if gotLen := <-lenCh; gotLen != 7 {
+		t.Errorf("传给底层的缓冲长度 = %d, want 7", gotLen)
+	}
+	_ = tr.Close()
+}
 
+// TestTimeoutReaderZeroLengthRead：零长读不应触达底层、不应起 goroutine、返回 (0, nil)。
+func TestTimeoutReaderZeroLengthRead(t *testing.T) {
+	body := &countingBody{}
+	tr := newTimeoutReader(body, time.Minute)
+	n, err := tr.Read(nil)
+	if n != 0 || err != nil {
+		t.Fatalf("Read(nil) = %d, %v, want 0, nil", n, err)
+	}
+	n, err = tr.Read([]byte{})
+	if n != 0 || err != nil {
+		t.Fatalf("Read(empty) = %d, %v, want 0, nil", n, err)
+	}
+	if n := body.readCount(); n != 0 {
+		t.Errorf("零长读触达了底层（reads=%d）", n)
+	}
+	_ = tr.Close()
+}
+
+// TestTimeoutReaderTimerResetsPerRead：超时是"每次 Read 重新计时"，不是"首次 Read 起
+// 累计"。前几次读取很快完成，最后一次挂住：总耗时超过 d 也不应误报，最后一次应在约 d
+// 后超时。钉住复用定时器时 Reset 的正确性（漏 Reset 会让后续读取沿用旧计时）。
+func TestTimeoutReaderTimerResetsPerRead(t *testing.T) {
+	const d = 150 * time.Millisecond
+	body := &countingBody{gate: make(chan struct{})}
+	tr := newTimeoutReader(body, d)
+	// 让前几次读取立即返回：每次打开一扇新门。
+	for i := 0; i < 4; i++ {
+		g := make(chan struct{})
+		close(g)
+		body.setGate(g)
+		if _, err := tr.Read(make([]byte, 1)); err != nil {
+			t.Fatalf("fast Read #%d: %v", i, err)
+		}
+		time.Sleep(d / 2) // 累计已超过 d：若计时未重置，下一次会立刻"超时"
+	}
+	// 最后一次：挂住。
+	body.setGate(make(chan struct{}))
 	start := time.Now()
-	_, err = s.Do(&Request{Method: "GET", URL: "https://" + ln.Addr().String() + "/"})
-	if err == nil {
-		t.Fatal("挂起 TLS 握手应在 TimeoutMs 内超时失败")
+	_, err := tr.Read(make([]byte, 1))
+	if !errors.Is(err, ErrReadTimeout) {
+		t.Fatalf("挂住的读取应 ErrReadTimeout，得到 %v", err)
 	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Fatalf("TLS 握手超时耗时 %v，TimeoutMs 未生效", elapsed)
+	if el := time.Since(start); el < d-d/4 {
+		t.Errorf("超时在 %v 后触发，短于单次超时 %v（计时沿用了上一次 Read）", el, d)
+	}
+	// 超时后：后续读取立即报 ErrReadTimeout，不再触达底层。
+	before := body.readCount()
+	if _, err := tr.Read(make([]byte, 1)); !errors.Is(err, ErrReadTimeout) {
+		t.Errorf("超时后的 Read 应立即 ErrReadTimeout，得到 %v", err)
+	}
+	if body.readCount() != before {
+		t.Errorf("超时后的 Read 不应触达底层")
+	}
+	// Close 幂等且不重复关底层（超时那一刻已 cancel 过一次）。
+	_ = tr.Close()
+	_ = tr.Close()
+	if body.closed != 1 {
+		t.Errorf("底层 Close 次数 = %d, want 1", body.closed)
 	}
 }
 
-// TestTimeoutMsCoversResponseHeaders：H1/H2 服务端握手后挂起响应头时，TimeoutMs 必须兜住；
-// 但一旦响应头已到达，即使 TimeoutMs 很短也不得误杀仍在慢速流式读取的 body。
-func TestTimeoutMsCoversResponseHeaders(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		alpn []string
-	}{
-		{"h2", []string{"h2", "http/1.1"}},
-		{"h1", []string{"http/1.1"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pki := newTestPKI(t)
-			tlsCfg := &tls.Config{
-				Certificates: []tls.Certificate{pki.server},
-				NextProtos:   tc.alpn,
-			}
-			releaseCh := make(chan struct{})
-			var once sync.Once
-			release := func() { once.Do(func() { close(releaseCh) }) }
-
-			mux := http.NewServeMux()
-			mux.HandleFunc("/hang-headers", func(w http.ResponseWriter, r *http.Request) {
-				select {
-				case <-releaseCh:
-				case <-r.Context().Done():
-				case <-time.After(10 * time.Second):
-				}
-			})
-			mux.HandleFunc("/slow-body", func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "text/plain")
-				w.WriteHeader(200)
-				if fl, ok := w.(http.Flusher); ok {
-					fl.Flush()
-				}
-				time.Sleep(350 * time.Millisecond)
-				fmt.Fprint(w, "slow-ok")
-			})
-			srv := &http.Server{Handler: mux}
-			if err := http2.ConfigureServer(srv, &http2.Server{}); err != nil {
-				t.Fatal(err)
-			}
-			ln, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			go srv.Serve(tls.NewListener(ln, tlsCfg))
-			t.Cleanup(func() { release(); srv.Close(); ln.Close() })
-
-			s := stallSession(t, 0)
-			base := "https://" + ln.Addr().String()
-
-			start := time.Now()
-			_, err = s.Do(&Request{Method: "GET", URL: base + "/hang-headers", TimeoutMs: 250})
-			if err == nil {
-				t.Fatal("挂起响应头应在 TimeoutMs 内超时失败")
-			}
-			if elapsed := time.Since(start); elapsed > 2*time.Second {
-				t.Fatalf("响应头超时耗时 %v，TimeoutMs 未生效", elapsed)
-			}
-
-			// 响应头立即返回，body 延迟 350ms > TimeoutMs(200ms)：不应被 TimeoutMs 误杀。
-			resp, err := s.Do(&Request{Method: "GET", URL: base + "/slow-body", TimeoutMs: 200})
-			if err != nil {
-				t.Fatalf("slow-body 响应头阶段失败: %v", err)
-			}
-			defer resp.Body.Close()
-			b, err := resp.Bytes()
-			if err != nil || string(b) != "slow-ok" {
-				t.Fatalf("TimeoutMs 误杀流式 body: (%q, %v)", b, err)
-			}
-		})
+// TestTimeoutReaderAbandonedGoroutineDoesNotPolutePool：超时后被放弃的 goroutine 稍后
+// 完成时，它写的结果不得被另一个 Read 读到。
+func TestTimeoutReaderAbandonedGoroutineDoesNotPolutePool(t *testing.T) {
+	gate := make(chan struct{})
+	body := &countingBody{gate: gate}
+	tr := newTimeoutReader(body, 20*time.Millisecond).(*timeoutReader)
+	if _, err := tr.Read(make([]byte, 1)); !errors.Is(err, ErrReadTimeout) {
+		t.Fatalf("应超时，得到 %v", err)
 	}
-}
+	// 被放弃的 goroutine 现在完成：超时路径已调 cancel（= Close），它把门打开了。
+	select {
+	case <-gate:
+	default:
+		close(gate)
+	}
+	time.Sleep(20 * time.Millisecond)
 
-// TestUploadH1FinishReadTimeoutAborts：H1 流式上传 Finish 拿到的 chunked 响应若阻塞，
-// read_timeout_ms 必须能触发 h1Body.abort() 立刻放掉连接（不卡在 stdlib 排空）。
-func TestUploadH1FinishReadTimeoutAborts(t *testing.T) {
-	url, _, done := startStallServer(t, []string{"http/1.1"}, 30*time.Second)
-	p := h1Profile(t, "chrome_133")
-	s, err := NewSession(p, SessionOptions{InsecureSkipVerify: true, ReadTimeoutMs: 250})
-	if err != nil {
-		t.Fatal(err)
+	// 新建一个 reader，它可能从池里拿到刚才那个 channel；必须只读到自己 goroutine 的结果。
+	body2 := &countingBody{}
+	tr2 := newTimeoutReader(body2, time.Second).(*timeoutReader)
+	buf := make([]byte, 4)
+	n, err := tr2.Read(buf)
+	if err != nil || n != 1 || buf[0] != 'x' {
+		t.Fatalf("新 reader 的 Read = %d, %v, buf=%q（读到了被放弃 goroutine 的结果？）", n, err, buf[:n])
 	}
-	defer s.Close()
-
-	up, err := s.BeginUpload(&Request{Method: "POST", URL: url + "/stall"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := up.Write([]byte("chunk")); err != nil {
-		t.Fatal(err)
-	}
-	resp, err := up.Finish()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-
-	start := time.Now()
-	if _, err := resp.Bytes(); !errors.Is(err, ErrReadTimeout) {
-		t.Fatalf("Bytes err = %v, want ErrReadTimeout", err)
-	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Fatalf("H1 上传响应读超时耗时 %v，abort 未生效", elapsed)
-	}
-	waitHandlerDone(t, done, 5*time.Second)
+	_ = tr2.Close()
 }

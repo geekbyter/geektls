@@ -36,6 +36,10 @@ func main() {
 }
 ```
 
+> `resp.Headers` 是服务端响应头的 `[][2]string`，**按服务端发送顺序**排列（重复头各占一项；
+> H1 保留头名原始大小写，H2/H3 为线上小写名）；`resp.Header(name)` / `resp.HeaderValues(name)`
+> 取值大小写不敏感。
+
 ## pcap 直导入（v0.2.0）
 
 Wireshark/tcpdump 抓包直接变指纹——Go 内两步直通（与 CLI `import-pcap` 同一解析核）：

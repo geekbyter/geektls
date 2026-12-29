@@ -7,7 +7,6 @@ require (
 	github.com/cloudflare/circl v1.6.3
 	github.com/klauspost/compress v1.18.2
 	github.com/quic-go/qpack v0.6.0
-	github.com/refraction-networking/utls v1.8.2
 	github.com/stretchr/testify v1.11.1
 	go.uber.org/mock v0.6.0
 	golang.org/x/crypto v0.57.0
@@ -34,4 +33,7 @@ require (
 
 // geektls vendor fork：UQUICConn 会话事件/StoreSession（0-RTT 链路，见
 // third_party/utls-bogdanfinn/GEEKTLS_PATCHES.md）。注意：这只覆盖 QUIC 侧
-// （bogdanfinn/utls）；TCP 侧用的是 refraction-networking/utls，不受影响。
+// （bogdanfinn/utls）；TCP 侧见下。
+// geektls vendor fork：多 key_share 逐组私钥（见
+// third_party/utls-refraction/GEEKTLS_PATCHES.md）。这是 TCP 侧在用的 uTLS
+// （基线 refraction-networking/utls v1.8.2），core 与 tests/e2e 都直接 import 本目录。

@@ -51,6 +51,13 @@ type Response struct {
 	// Keys in the map are canonicalized (see CanonicalHeaderKey).
 	Header Header
 
+	// geektls patch: 服务端发送响应头时的**原始顺序**（名字小写；重复头各占一项；
+	// 含 Trailer 声明）。Header 是 map、迭代顺序随机，顺序信息在构建 map 时丢失；
+	// 这两个下标对齐的切片把它保留下来（H2 客户端填充；H1/未填充时为 nil）。
+	// 名字与值分开存：用分隔符拼接会在名字/值含该字符时歧义。
+	HeaderOrder       []string
+	HeaderOrderValues []string
+
 	// Body represents the response body.
 	//
 	// The response body is streamed on demand as the Body field

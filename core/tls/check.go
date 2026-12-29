@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"strings"
 
-	utls "github.com/refraction-networking/utls"
+	utls "github.com/geekbyter/geektls/core/third_party/utls-refraction"
 
 	"github.com/geekbyter/geektls/core/profiles"
 )
@@ -19,13 +19,15 @@ type CheckResult struct {
 	JA3      string             `json:"ja3"`
 	JA3Hash  string             `json:"ja3_hash"`
 	JA4      string             `json:"ja4"`
-	WireLen  int                `json:"wire_len"` // 估算的 ClientHello record 总长（session id 按 32 字节计）
+	WireLen  int                `json:"wire_len"` // 估算的 ClientHello record 总长（session id 按 32 字节计；SNI 主机名握手时才定，整个 SNI 扩展不计入）
 	Warnings []profiles.Warning `json:"warnings"`
 }
 
-// CheckProfile 统一处理五种入参：完整 profile JSON、
+// CheckProfile 统一处理六种入参：完整 profile JSON、
 // {"ja3"/"ja4"/"ja4r"/"clienthello_hex":...} 包装 JSON、裸 JA3 串、裸 JA4R 串、
-// 裸 JA4 短哈希串（哈希不可逆 ⇒ 反查内置预设，见 ResolveJA4Preset）。
+// 裸 JA4 短哈希串（哈希不可逆 ⇒ 反查内置预设，见 ResolveJA4Preset）、
+// **内置预设名**（与 CLI 的 `check-profile <预设名>` 同义；放在这里而不是绑定层，
+// 是为了让 Python / Node / Go / CLI 四个入口对同一入参给出同一结果）。
 func CheckProfile(input string) (*CheckResult, error) {
 	p, warnings, err := profileFromInput(input)
 	if err != nil {
@@ -37,10 +39,42 @@ func CheckProfile(input string) (*CheckResult, error) {
 	// 用户输入统一做重放自洽归一（pre_shared_key 占位双向约束），
 	// 让 check 的结果等于"引擎实际会发出的形状"。
 	warnings = append(warnings, profiles.NormalizeForReplay(p)...)
-	spec, err := CompileDetail(p.TLS.Detail)
+	// 用基准序编译：开 extension_permutation 的预设线上每连接洗牌，JA3 不是
+	// 常量；离线自检给一个稳定的基准值，并在 warnings 里说明这一点（JA4 因排序
+	// 语义不受洗牌影响，两种编译结果一致）。
+	if p.TLS.Detail.ExtensionPermutation {
+		warnings = append(warnings, profiles.Warning{
+			Code: "extension_permutation",
+			Message: "该指纹开启 extension_permutation：线上扩展顺序每连接随机洗牌，JA3/JA3Hash 每次连接都不同；" +
+				"此处给出的是声明序（基准序）的 JA3，可用于与同一基准的对拍。JA4 按排序计算，不受洗牌影响",
+		})
+	}
+	// padding_to 是"按未填充总长判定"的策略，而 ECH GREASE 负载长度每连接随机：
+	// 两者叠加时 padding 扩展可能时有时无，JA3 的扩展段随之多/少一项 21。
+	if hasPaddingTo(p.TLS.Detail) && hasECHGrease(p.TLS.Detail) {
+		warnings = append(warnings, profiles.Warning{
+			Code: "padding_length_dependent",
+			Message: "该指纹同时含 padding_to 与 ECH GREASE：padding 是否出现取决于 ClientHello 未填充总长，" +
+				"而 ECH GREASE 负载长度每连接随机 ⇒ 线上 JA3 的扩展段可能在连接间多/少一项 21。" +
+				"此处按 ECH 的首个候选长度评估（基准形态）",
+		})
+	}
+	// 历史：这里曾对"key_share 在首组之外含经典 NIST 曲线"的形态报
+	// key_share_single_key_limitation 告警（上游 uTLS 只保留首个 share 的私钥，服务端
+	// 选中非首组时握手失败）。该限制已由 in-tree fork 修复（见
+	// third_party/utls-refraction/GEEKTLS_PATCHES.md patch #1），线上握手已由
+	// tests/e2e/multi_keyshare_test.go 对全部该形态预设钉住，告警随之移除——
+	// 保留一条"会失败"的告警是对用户的误导。形态判定 SecondaryNISTKeyShares 保留，
+	// 供测试与其他自检复用。
+	spec, err := CompileDetailCanonical(p.TLS.Detail)
 	if err != nil {
 		return nil, err
 	}
+	// ECH GREASE 的负载长度每连接随机（Chrome 四选一、Firefox 两组候选），而
+	// padding_to 策略按"未填充总长"判定——随机长度会让 padding 在离线结果里
+	// 时有时无，JA3/JA3Hash 随之抖动。离线自检把随机项钉到**第一个候选**
+	//（基准形态）以得到可复现的值；线上实际发出的长度仍是随机的。
+	freezeECHGrease(spec)
 
 	ja3 := ComputeJA3(spec)
 	if warnings == nil {
@@ -119,7 +153,13 @@ func profileFromInput(input string) (*profiles.Profile, []profiles.Warning, erro
 	if isClientHelloHexShape(s) {
 		return profiles.FromClientHelloHex(s)
 	}
-	return nil, nil, fmt.Errorf("input is neither profile JSON, JA3, JA4, JA4R, nor clienthello hex")
+	// 内置预设名（含旧名别名）：CLI 的 check-profile 一直支持，这里把它下沉到
+	// core，三语言绑定不必各自再实现一遍名字展开。预设已由守门测试保证自洽，
+	// 不再过 NormalizeForReplay（与 impersonate 装载路径同口径）。
+	if p, err := profiles.Get(s); err == nil {
+		return p, nil, nil
+	}
+	return nil, nil, fmt.Errorf("input is neither a preset name, profile JSON, JA3, JA4, JA4R, nor clienthello hex")
 }
 
 // isClientHelloHexShape 判断裸串是否像 ClientHello record 的 hex（只做形状判断，
@@ -182,19 +222,58 @@ func isJA3Shape(s string) bool {
 	return len(sections[0]) > 0
 }
 
+// freezeECHGrease 把 spec 里的 ECH GREASE 扩展钉到基准形态：候选套件与候选
+// 负载长度各只保留第一项，使 uTLS 的懒初始化（Len 时随机挑选）变成确定性的。
+// 仅用于离线自检——线上握手仍按完整候选集逐连接随机。
+func freezeECHGrease(spec *utls.ClientHelloSpec) {
+	for _, e := range spec.Extensions {
+		ech, ok := e.(*utls.GREASEEncryptedClientHelloExtension)
+		if !ok {
+			continue
+		}
+		if len(ech.CandidateCipherSuites) > 1 {
+			ech.CandidateCipherSuites = ech.CandidateCipherSuites[:1]
+		}
+		if len(ech.CandidatePayloadLens) > 1 {
+			ech.CandidatePayloadLens = ech.CandidatePayloadLens[:1]
+		}
+	}
+}
+
 // estimateClientHelloLen 估算 ClientHello 的 TLS record 总长。
 // session id 按 uTLS 默认的 32 字节随机值计；padding 策略按其 functor 对
 // 未填充总长求值。这是估算值：真实值以握手时 uTLS 序列化为准。
+// 已知偏差（唯一一项）：SNI 扩展的主机名在握手时才由 sni 策略确定，离线 spec 里为空
+// （Len()=0），因此 wire_len 比线上少**整个 SNI 扩展**的长度——线上 SNI 扩展长
+// 4 + 2 + 1 + 2 + len(host)（如 "example.com" 为 20）。除此之外与 e2e 实测逐字节一致
+// （见 tests/e2e TestPresetsLoopback 与 tls/check_test.go 的长度断言）。
 func estimateClientHelloLen(spec *utls.ClientHelloSpec) int {
-	exts, unpadded := effectiveExtensions(spec)
+	// unpadded 已经是"base + 全部非 padding 扩展"的未填充总长（见 effectiveExtensions），
+	// 这里只需再加上 padding 扩展自身（若策略判定要补）。此前这里把每个扩展又加了一遍
+	// ——扩展长度被重复计算，wire_len 恒偏大一个"扩展总长"（Chrome 系预设约 1.4KB）。
+	_, unpadded := effectiveExtensions(spec)
 	body := unpadded
-	for _, e := range exts {
-		if pad, ok := e.(*utls.UtlsPaddingExtension); ok && !pad.WillPad && pad.GetPaddingLen != nil {
-			n, _ := pad.GetPaddingLen(unpadded)
-			body += 4 + n
+	for _, e := range spec.Extensions {
+		pad, ok := e.(*utls.UtlsPaddingExtension)
+		if !ok {
 			continue
 		}
-		body += extSpecLen(e)
+		if pad.WillPad {
+			body += pad.Len()
+			continue
+		}
+		if pad.GetPaddingLen == nil {
+			continue
+		}
+		if n, will := pad.GetPaddingLen(unpadded); will {
+			body += 4 + n
+		}
+	}
+	// 未初始化的 PSK 扩展线上省略，但它的长度已计入 unpadded，这里扣回。
+	for _, e := range spec.Extensions {
+		if psk, ok := e.(*utls.UtlsPreSharedKeyExtension); ok && !psk.IsInitialized() {
+			body -= extSpecLen(e)
+		}
 	}
 	return 5 + 4 + body // record 头 + handshake 头
 }
@@ -269,6 +348,13 @@ func keyShareDataLen(group utls.CurveID, actual int) int {
 		return 32
 	case utls.X25519MLKEM768:
 		return 1184 + 32 // ML-KEM-768 封装钥 + X25519 公钥
+	case utls.X25519Kyber768Draft00:
+		// Chrome 101–120 时代的 PQ 混合组：Kyber768 草案公钥 1184 + X25519 公钥 32，
+		// 与 X25519MLKEM768 等长（实测 uTLS 线上 1216 字节）。此前缺这一条会返回 0：
+		// 只要 spec 没被 ApplyPreset 写入真实公钥（离线 CheckProfile 走
+		// CompileDetailCanonical 即是如此），含该组的预设的 ClientHello 长度就被
+		// 少算 1216 字节，padding_to 的"是否补齐"判定随之出错。
+		return 1184 + 32
 	case utls.CurveP256:
 		return 65
 	case utls.CurveP384:
@@ -277,4 +363,79 @@ func keyShareDataLen(group utls.CurveID, actual int) int {
 		return 133
 	}
 	return 0
+}
+
+// hasPaddingTo 报告 detail 是否含按策略填充的 padding 扩展（padding_to）。
+func hasPaddingTo(d *profiles.Detail) bool {
+	for _, e := range d.Extensions {
+		if e.Type == 21 && e.Data == "" && e.PaddingLen == 0 && e.PaddingTo > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// hasECHGrease 报告 detail 是否含 GREASE 形态的 ECH 扩展。
+func hasECHGrease(d *profiles.Detail) bool {
+	for _, e := range d.Extensions {
+		if e.Type == 65037 && e.Data == "" && (e.ECH == nil || e.ECH.Mode == "" || e.ECH.Mode == "grease") {
+			return true
+		}
+	}
+	return false
+}
+
+// nistCurveIDs 是经典 NIST 素数曲线（P-256/P-384/P-521）。它们在 uTLS 里没有
+// 像 X25519MLKEM768 那样的专门私钥字段，多组共存时只有首组的私钥被保留。
+var nistCurveIDs = map[uint16]string{
+	0x0017: "secp256r1",
+	0x0018: "secp384r1",
+	0x0019: "secp521r1",
+}
+
+// SecondaryNISTKeyShares 返回 key_share 里"排在首个非 GREASE 组之后"的经典 NIST 曲线，
+// 分两档：high = P-384/P-521（Go 1.26+ 服务端默认偏好靠前，默认配置即会选中）；
+// low = P-256（仅服务端显式偏好时被选中）。两档都为空表示不存在这种形态。
+// 这类预设的握手正确性由 in-tree uTLS fork 的逐组私钥表保证（见
+// third_party/utls-refraction/GEEKTLS_PATCHES.md），并由 tests/e2e 的
+// TestMultiKeyShareHandshake 钉住；本函数供该测试与形态分析复用。
+func SecondaryNISTKeyShares(d *profiles.Detail) (high, low []string) {
+	if d == nil {
+		return nil, nil
+	}
+	for _, e := range d.Extensions {
+		if e.Type != 51 {
+			continue
+		}
+		seenFirst := false
+		for _, ks := range e.KeyShares {
+			v, ok := groupValue(ks)
+			if !ok || profiles.IsGrease(v) {
+				continue
+			}
+			if !seenFirst {
+				seenFirst = true
+				continue
+			}
+			switch v {
+			case 0x0018, 0x0019:
+				high = append(high, nistCurveIDs[v])
+			case 0x0017:
+				low = append(low, nistCurveIDs[v])
+			}
+		}
+		return high, low
+	}
+	return nil, nil
+}
+
+// groupValue 解析 key_shares/groups 的一个条目（组名或 0x hex）；"grease" 与未知值返回 false。
+func groupValue(s string) (uint16, bool) {
+	if v, ok := profiles.NamedGroups[s]; ok {
+		return v, true
+	}
+	if v, err := profiles.ParseHex16(s); err == nil {
+		return v, true
+	}
+	return 0, false
 }

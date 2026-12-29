@@ -179,6 +179,13 @@ type RequestStream struct {
 	sentRequest   bool
 	requestedGzip bool
 	isConnect     bool
+
+	// geektls patch: 最近一次 ReadResponse 解出的**响应头字段的原始顺序**
+	//（含伪头；重复头各占一项）。parseHeaders 把字段塞进 http.Header（map）后
+	// 顺序即丢失，这里留一份。未读响应或未启用时为 nil。
+	ResponseHeaderFields []qpack.HeaderField
+	// geektls patch: 调用方（doRequest）是否要保留头序；决定 hfs 是否填充。
+	responseHeaderOrderWanted bool
 }
 
 func newRequestStream(
@@ -346,11 +353,18 @@ func (s *RequestStream) ReadResponse() (*http.Response, error) {
 	}
 	decodeFn := s.decoder.Decode(headerBlock)
 	var hfs []qpack.HeaderField
-	if s.str.qlogger != nil {
+	// geektls patch: qlog 与响应头顺序保留都需要字段表；是否真的保留由调用方
+	// 通过 req.Context() 里的 HeaderOrderSink 决定（见 client.go 的 doRequest）。
+	// 这里只要"有 qlogger 或调用方要顺序"就填充，开销只是 append。
+	needOrder := s.responseHeaderOrderWanted
+	if s.str.qlogger != nil || needOrder {
 		hfs = make([]qpack.HeaderField, 0, 16)
 	}
 	res := s.response
 	err = updateResponseFromHeaders(res, decodeFn, s.maxHeaderBytes, &hfs)
+	if needOrder {
+		s.ResponseHeaderFields = hfs
+	}
 	if s.str.qlogger != nil {
 		qlogParsedHeadersFrame(s.str.qlogger, s.str.StreamID(), hf, hfs)
 	}
