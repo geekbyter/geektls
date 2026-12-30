@@ -6,7 +6,7 @@
 *.dylib
 
 # docs相关
-/docks/
+/docs/
 /CHANGELOG.md
 
 # Python

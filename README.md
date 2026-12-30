@@ -9,7 +9,6 @@
 - [功能矩阵](#功能矩阵)
 - [安装](#安装)
 - [快速上手](#快速上手)
-- [从 curl_cffi / requests 迁移](docs/migration-from-curl-cffi.md)
 - [命令行（geektls CLI）](#命令行geektls-cli)
 - [指纹怎么传：整体与局部](#指纹怎么传整体与局部)
 - [Python API 参考](#python-api-参考)
