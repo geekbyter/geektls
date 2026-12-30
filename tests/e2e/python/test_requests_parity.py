@@ -219,6 +219,17 @@ def test_proxies_pick_by_scheme():
     assert _pick_proxy(p, "http") == "http://p-http:1"
     assert _pick_proxy(p, "https") == "http://p-https:2"
     assert _pick_proxy({"all": "http://p-all:3"}, "http") == "http://p-all:3"
+    # 只给 https 代理时，http 请求不应错误走 https 代理
+    assert _pick_proxy({"https": "http://p-https:2"}, "http") == ""
+
+
+def test_response_readable_after_session_close(plain_server):
+    """退出 with Session() 后再访问 r.content / r.text / r.json() 不得失败。"""
+    with _session() as s:
+        r = s.get(plain_server + "/echo")
+        # 故意在 with 块内不读 body
+    assert r.json()["cookies"] is None
+    assert len(r.content) > 0
 
 
 def test_http_error_type(plain_server):

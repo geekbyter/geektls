@@ -52,6 +52,7 @@ import secrets
 import string
 import threading
 import time
+import weakref
 from collections.abc import Mapping, MutableMapping
 from urllib.parse import urlencode
 
@@ -114,8 +115,10 @@ _REASON = {
 _FALLBACK_ENCODINGS = ("utf-8", "gb18030")
 
 
-def _check_error():
-    err = _ffi.last_error()
+def _check_error(handle: int = 0):
+    err = _ffi.error_of(handle) if handle else {}
+    if not err:
+        err = _ffi.last_error()
     raise Timeout.from_error(
         GeekTLSError(err.get("code", "unknown"), err.get("message", "unknown ffi error"))
     )
@@ -403,7 +406,7 @@ class Response:
         while True:
             n = _ffi.lib.gtls_response_read(self._handle, buf, chunk_size)
             if n < 0:
-                _check_error()
+                _check_error(self._handle)
             if n == 0:
                 break
             chunk = buf.raw[:n]
@@ -652,24 +655,25 @@ _SESSION_LEVEL_FIELDS = {
 def _pick_proxy(proxies, scheme: str = None) -> str:
     """从 requests 风格 proxies（dict 或 str）里取出**本次请求**要用的一个代理 URL。
 
-    dict 时按目标 scheme 选（`{"http": …, "https": …}`），再退 `"all"`，最后退任意
-    非空值。引擎一次只支持一个代理 URL，"分档"由本函数在每请求时选出来。
+    dict 时按目标 scheme 选（`{"http": …, "https": …}`），再退 `"all"`。
+    当调用方给出明确 scheme（如 http / https）且字典里没有对应键或 `"all"` 时，
+    返回空串（直连），绝不把 `https` 代理错误套用到 `http` 请求上。
     """
     if isinstance(proxies, str):
         return proxies
     if isinstance(proxies, Mapping):
-        keys = []
         if scheme:
-            keys += [scheme, scheme + "://"]
-        keys += ["all", "all://"]
-        if not scheme:
-            keys += ["https", "http", "https://", "http://"]
-        for key in keys:
+            for key in (scheme, scheme + "://", "all", "all://"):
+                if proxies.get(key):
+                    return proxies[key]
+            return ""
+        for key in ("all", "all://", "https", "http", "https://", "http://"):
             if proxies.get(key):
                 return proxies[key]
         for v in proxies.values():
             if v:
                 return v
+        return ""
     raise ValueError("proxies 需要是形如 {'https': 'http://host:port'} 的字典或代理 URL 字符串")
 
 
@@ -677,7 +681,9 @@ def _scheme_proxies(proxies) -> bool:
     """proxies 是否按 scheme 分档（决定建会话时定死还是每请求选一次）。"""
     if not isinstance(proxies, Mapping):
         return False
-    return any(k in proxies for k in ("http", "https", "http://", "https://"))
+    # 只要是 dict 且不是纯兜底 ("all"/"all://")，均在每次请求按目标 scheme 选择，
+    # 避免 {"https": "..."} 在建会话时被定死并污染 http 请求。
+    return any(k not in ("all", "all://") for k in proxies)
 
 
 def _url_scheme(url: str) -> str:
@@ -1203,6 +1209,8 @@ class Session:
             )
 
         self.headers = CaseInsensitiveDict(headers or {})
+        self._resp_lock = threading.Lock()
+        self._open_responses = weakref.WeakSet()
 
         self._client = _ffi.lib.gtls_client_new(_json.dumps(config).encode())
         if not self._client:
@@ -1372,6 +1380,9 @@ class Session:
         # 响应里的 Set-Cookie 并入会话 jar（与引擎 jar 的自动收发不冲突：
         # 同名以显式 Cookie 头为准，引擎只补缺）。
         self.cookies.update(resp.cookies)
+        if not kwargs.get("stream"):
+            with self._resp_lock:
+                self._open_responses.add(resp)
         return resp
 
     def sse(self, url: str, *, method: str = "GET", last_event_id: str = None,
@@ -1457,6 +1468,21 @@ class Session:
                          compress=compress)
 
     def close(self) -> None:
+        # 退出 with Session() 时，先把尚未显式消费完的非流式响应读入内存，
+        # 防止后续在 with 块外访问 r.content/r.text 时撞上已关闭的连接池。
+        if hasattr(self, "_open_responses"):
+            with self._resp_lock:
+                pending = list(self._open_responses)
+                self._open_responses.clear()
+            for r in pending:
+                if r._content is None and not r._closed and r._handle:
+                    try:
+                        r.read()
+                    except Exception:
+                        try:
+                            r.close()
+                        except Exception:
+                            pass
         if self._session:
             _ffi.lib.gtls_session_close(self._session)
             self._session = 0
