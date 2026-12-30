@@ -50,7 +50,7 @@ permissions:
 
 jobs:
   build:
-    name: build (${{ matrix.os }})
+    name: build (${{ matrix.os }}-${{ matrix.goarch }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -67,12 +67,12 @@ jobs:
             goarch: amd64
             ccarch: ""
             libname: geektls.dll
-          - os: macos-14
+          - os: macos-latest
             artifact: nodejs-lib-macos
             goarch: arm64
             ccarch: ""
             libname: libgeektls.dylib
-          - os: macos-14
+          - os: macos-latest
             artifact: nodejs-lib-macos-x64
             goarch: amd64
             ccarch: "-arch x86_64"

@@ -52,14 +52,14 @@ jobs:
             container: quay.io/pypa/manylinux_2_28_aarch64
             goarch: arm64
           - tag: macosx_11_0_arm64
-            runner: macos-14
+            runner: macos-latest
             goarch: arm64
             ccarch: ""            # 原生构建，不需要 -arch
           # ⚠️ macos-13（最后的 Intel runner）已下架 ⇒ 用它只会一直 "Waiting for a runner"。
           # 改为在 arm64 runner 上用 `clang -arch x86_64` 交叉编译；SDK 是 universal 的，支持。
           # 部署目标 11.0 与 arm64 轮子对齐（Go 1.26 的 darwin 底线也是 11.0，压不到 10.15）。
           - tag: macosx_11_0_x86_64
-            runner: macos-14
+            runner: macos-latest
             goarch: amd64
             ccarch: "-arch x86_64"
           - tag: win_amd64
