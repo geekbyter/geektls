@@ -219,12 +219,15 @@ jobs:
           git push origin --atomic "v$V" "core/v$V" "bindings/golang/v$V" "npm/v$V"
           echo "tag 已推送：v$V / core/v$V / bindings/golang/v$V / npm/v$V"
 
-      - name: 建 GitHub Release
+      - name: 建或更新 GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           V: ${{ inputs.version }}
         run: |
-          gh release create "v$V" \
-            --title "v$V" \
-            --notes "版本 $V。发布物：PyPI \`pip install geektls==$V\`；npm \`npm install geektls@$V\`；Go module \`go get github.com/geekbyter/geektls/core@v$V\`。详见 CHANGELOG.md。"
+          NOTES="版本 $V。发布物：PyPI \`pip install geektls==$V\`；npm \`npm install geektls@$V\`；Go module \`go get github.com/geekbyter/geektls/core@v$V\`。详见 CHANGELOG.md。"
+          if gh release view "v$V" >/dev/null 2>&1; then
+            gh release edit "v$V" --title "v$V" --notes "$NOTES"
+          else
+            gh release create "v$V" --title "v$V" --notes "$NOTES"
+          fi
