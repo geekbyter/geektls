@@ -385,6 +385,8 @@ func gtls_response_info(respH C.uint64_t) (ret *C.char) {
 		"headers":          r.resp.Headers,
 		"used_protocol":    r.resp.UsedProtocol,
 		"selfcheck":        r.resp.SelfCheck,
+		"final_url":        r.resp.FinalURL,
+		"history":          r.resp.History,
 		"content_encoding": r.resp.ContentEncoding,
 		"decoded":          r.resp.Decoded,
 		"warnings":         r.resp.Warnings,

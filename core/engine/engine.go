@@ -161,6 +161,13 @@ type NegotiatedInfo struct {
 	ALPN    string `json:"alpn"`
 }
 
+// RedirectHop 记录重定向链中的单跳元信息。
+type RedirectHop struct {
+	Status   int    `json:"status"`
+	URL      string `json:"url"`
+	Location string `json:"location,omitempty"`
+}
+
 // Response 是响应头到达时刻的视图；Body 流式。
 //
 // 便捷读取（Bytes/Text/JSON/OK/Reason/HeaderValues）见 response.go，
@@ -171,6 +178,11 @@ type Response struct {
 	UsedProtocol string
 	SelfCheck    SelfCheck
 	Body         io.ReadCloser
+
+	// FinalURL 为跟随重定向后的最终落地 URL（未重定向时与请求 URL 一致）；
+	// History 为各重定向中间跳记录（未重定向时为空）。
+	FinalURL string        `json:"final_url,omitempty"`
+	History  []RedirectHop `json:"history,omitempty"`
 
 	// 解压语义（T-DECOMP）：ContentEncoding 是线上 Content-Encoding 原值
 	//（headers 不篡改）；Decoded=true 表示 Body 是解压后字节；Warnings 记
@@ -359,6 +371,7 @@ func (s *Session) Do(req *Request) (*Response, error) {
 	// 那样 a.com → b.com → a.com 回到初始域时凭据就回不来了。
 	origHeaders := req.Headers
 	initial, _ := url.Parse(req.URL)
+	var history []RedirectHop
 	for redirects := 0; ; redirects++ {
 		resp, err := s.doSingle(&current)
 		if err != nil {
@@ -366,6 +379,8 @@ func (s *Session) Do(req *Request) (*Response, error) {
 		}
 		location, isRedirect := redirectTarget(resp)
 		if !isRedirect || redirectMax < 0 {
+			resp.FinalURL = current.URL
+			resp.History = history
 			return resp, nil
 		}
 		if redirects >= redirectMax {
@@ -373,6 +388,11 @@ func (s *Session) Do(req *Request) (*Response, error) {
 			resp.Body.Close()
 			return nil, fmt.Errorf("engine: too many redirects (max %d)", redirectMax)
 		}
+		history = append(history, RedirectHop{
+			Status:   resp.Status,
+			URL:      current.URL,
+			Location: location,
+		})
 		// 排空并关闭当前 body 后跟随重定向
 		io.Copy(io.Discard, io.LimitReader(resp.Body, 16<<20))
 		resp.Body.Close()

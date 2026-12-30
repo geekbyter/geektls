@@ -190,7 +190,13 @@ def test_redirect_control(plain_server):
     from geektls import GeekTLSError
 
     with _session() as s:
-        assert s.get(plain_server + "/redirect").status_code == 200  # 默认跟随
+        r = s.get(plain_server + "/redirect")
+        assert r.status_code == 200  # 默认跟随
+        assert r.url == plain_server + "/echo"
+        assert len(r.history) == 1
+        assert r.history[0]["status"] == 302
+        assert r.history[0]["url"] == plain_server + "/redirect"
+        assert r.history[0]["location"] == "/echo"
         assert s.get(plain_server + "/redirect", allow_redirects=False).status_code == 302
         with pytest.raises(GeekTLSError):
             s.get(plain_server + "/redirect", max_redirects=0)

@@ -2,6 +2,8 @@ package http3
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -224,12 +226,16 @@ func appendGreaseFrame(b []byte) []byte {
 	return b
 }
 
-// generateGREASEFrameType generates a GREASE frame type.
-// GREASE frame types are of the form 0x1f * N + 0x21 where N is a large random number.
+// generateGREASEFrameType generates a per-connection random GREASE frame type.
+// RFC 9114 §7.2.8: GREASE frame types are of the form 0x1f * N + 0x21.
 func generateGREASEFrameType() uint64 {
-	// Chrome uses N in range 1-10 billion
-	// This produces frame types like 31000000033, 62000000033, etc.
-	n := uint64(1000000000)
+	var buf [8]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return 0x1f*1000000000 + 0x21
+	}
+	// N in [1, 10^9) so the encoded frame type stays within 8-byte varint range
+	// and avoids collapsing to a fixed constant across connections.
+	n := (binary.LittleEndian.Uint64(buf[:]) % 999999999) + 1
 	return 0x1f*n + 0x21
 }
 

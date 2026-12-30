@@ -24,6 +24,7 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 
 from . import Session, Response, WebSocket, GeekTLSError
 
@@ -33,10 +34,11 @@ _SENTINEL = object()
 
 
 class AsyncResponse:
-    """同步 Response 的异步视图：属性直通，读 body 走 to_thread。"""
+    """同步 Response 的异步视图：属性直通，读 body 走会话线程池。"""
 
-    def __init__(self, r: Response):
+    def __init__(self, r: Response, executor: ThreadPoolExecutor = None):
         self._r = r
+        self._executor = executor
         # 元信息在构造时就绪（同步 Response 已拿过头）
         self.status_code = r.status_code
         self.status = r.status
@@ -49,6 +51,7 @@ class AsyncResponse:
         self.decoded = r.decoded
         self.warnings = r.warnings
         self.url = r.url
+        self.history = r.history
         self.method = r.method
         self.reason = r.reason
         self.encoding = r.encoding
@@ -57,12 +60,18 @@ class AsyncResponse:
         self.elapsed = r.elapsed
         self.http_version = r.http_version
 
+    async def _run(self, fn, *args):
+        if self._executor is not None:
+            loop = asyncio.get_running_loop()
+            return await loop.run_in_executor(self._executor, fn, *args)
+        return await asyncio.to_thread(fn, *args)
+
     def header(self, name: str, default=None):
         """单个响应头（大小写不敏感；同步 Response 同名方法）。"""
         return self._r.header(name, default)
 
     async def read(self) -> bytes:
-        return await asyncio.to_thread(self._r.read)
+        return await self._run(self._r.read)
 
     async def bytes(self) -> bytes:
         return await self.read()
@@ -71,16 +80,16 @@ class AsyncResponse:
         return await self.read()
 
     async def text(self) -> str:
-        return await asyncio.to_thread(lambda: self._r.text)
+        return await self._run(lambda: self._r.text)
 
     async def json(self, **kwargs):
-        return await asyncio.to_thread(lambda: self._r.json(**kwargs))
+        return await self._run(lambda: self._r.json(**kwargs))
 
     async def iter_bytes(self, chunk_size: int = 65536):
         """异步流式读 body（async generator 包同步迭代器）。"""
         it = self._r.iter_bytes(chunk_size)
         while True:
-            chunk = await asyncio.to_thread(next, it, _SENTINEL)
+            chunk = await self._run(next, it, _SENTINEL)
             if chunk is _SENTINEL:
                 break
             yield chunk
@@ -89,7 +98,7 @@ class AsyncResponse:
         """同步 ``iter_content`` 的异步版（requests 同名参数）。"""
         it = self._r.iter_content(chunk_size, decode_unicode)
         while True:
-            chunk = await asyncio.to_thread(next, it, _SENTINEL)
+            chunk = await self._run(next, it, _SENTINEL)
             if chunk is _SENTINEL:
                 break
             yield chunk
@@ -97,7 +106,7 @@ class AsyncResponse:
     async def iter_lines(self, chunk_size: int = 65536, decode_unicode: bool = False):
         it = self._r.iter_lines(chunk_size, decode_unicode)
         while True:
-            line = await asyncio.to_thread(next, it, _SENTINEL)
+            line = await self._run(next, it, _SENTINEL)
             if line is _SENTINEL:
                 break
             yield line
@@ -106,7 +115,7 @@ class AsyncResponse:
         self._r.raise_for_status()
 
     async def close(self) -> None:
-        await asyncio.to_thread(self._r.close)
+        await self._run(self._r.close)
 
     async def __aenter__(self):
         return self
@@ -141,14 +150,26 @@ class AsyncWebSocket:
 
 
 class AsyncSession:
-    """异步会话：构造参数与 ``Session`` 完全一致。"""
+    """异步会话：构造参数与 ``Session`` 一致，额外支持 ``max_workers``（默认 64）。
 
-    def __init__(self, *args, **kwargs):
+    内置专属 ``ThreadPoolExecutor``（不再受限于 Python 全局默认小线程池），
+    ctypes 阻塞期间释放 GIL 且 Go 引擎内部全多路复用，可稳定支撑高并发协程请求。
+    """
+
+    def __init__(self, *args, max_workers: int = 64, **kwargs):
         self._sync = Session(*args, **kwargs)
+        self._executor = ThreadPoolExecutor(
+            max_workers=max(1, int(max_workers)),
+            thread_name_prefix="geektls-async",
+        )
+
+    async def _run(self, fn, *args, **kwargs):
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(self._executor, lambda: fn(*args, **kwargs))
 
     async def request(self, method: str, url: str, **kwargs) -> AsyncResponse:
-        r = await asyncio.to_thread(self._sync.request, method, url, **kwargs)
-        return AsyncResponse(r)
+        r = await self._run(self._sync.request, method, url, **kwargs)
+        return AsyncResponse(r, executor=self._executor)
 
     async def get(self, url: str, **kwargs) -> AsyncResponse:
         return await self.request("GET", url, **kwargs)
@@ -172,11 +193,14 @@ class AsyncSession:
         return await self.request("OPTIONS", url, **kwargs)
 
     async def websocket(self, url: str, **kwargs) -> AsyncWebSocket:
-        ws = await asyncio.to_thread(self._sync.websocket, url, **kwargs)
+        ws = await self._run(self._sync.websocket, url, **kwargs)
         return AsyncWebSocket(ws)
 
     async def close(self) -> None:
-        await asyncio.to_thread(self._sync.close)
+        try:
+            await self._run(self._sync.close)
+        finally:
+            self._executor.shutdown(wait=False)
 
     async def __aenter__(self):
         return self

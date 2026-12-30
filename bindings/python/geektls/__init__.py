@@ -360,7 +360,8 @@ class Response:
         self.cookies = _parse_set_cookie(self.raw_headers)
 
         self.method = method
-        self.url = url
+        self.url = info.get("final_url") or url
+        self.history = info.get("history") or []
         self.elapsed = elapsed
         self.reason = _REASON.get(self.status_code, "")
         # Content-Type 里声明的编码；没有声明则为 None（文本读取时再探测）。

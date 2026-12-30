@@ -135,6 +135,7 @@ declare module 'geektls' {
     warnings: string[];
     method?: string;
     url?: string;
+    history: Array<{ status: number; url: string; location?: string }>;
     elapsed?: number;
     /** Content-Type 声明的编码（未声明为 undefined） */
     readonly encoding: string | undefined;

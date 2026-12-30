@@ -37,9 +37,20 @@ func TestGreaseFrameFormat(t *testing.T) {
 		t.Errorf("序列化多出字节: 共 %d，帧头消费 %d", len(buf), n+m)
 	}
 
-	// 当前实现固定 N=1000000000 ⇒ 31000000033；若未来改为逐连接随机，
-	// 同步更新 matrix 的 H3-3 结论与 docs。
-	if want := uint64(0x1f*1000000000 + 0x21); ft != want {
-		t.Errorf("帧类型 = %d, want %d（固定 N 口径；改随机需同步文档）", ft, want)
+	// 每次生成均应符合 RFC 9114 §7.2.8 形态且在多次调用间不恒定。
+	seen := map[uint64]bool{ft: true}
+	for i := 0; i < 8; i++ {
+		nextBuf := appendGreaseFrame(nil)
+		nextFT, _, err := quicvarint.Parse(nextBuf)
+		if err != nil {
+			t.Fatalf("GREASE 帧解析失败: %v", err)
+		}
+		if nextFT <= 0x21 || (nextFT-0x21)%0x1f != 0 {
+			t.Errorf("帧类型 %d 不符合 0x1f*N+0x21 形态", nextFT)
+		}
+		seen[nextFT] = true
+	}
+	if len(seen) < 2 {
+		t.Errorf("GREASE 帧类型连续 9 次恒定 (%v)，未实现逐连接随机", seen)
 	}
 }

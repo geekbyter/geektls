@@ -324,7 +324,8 @@ class Response {
     this.decoded = !!parsed.decoded;
     this.warnings = parsed.warnings || [];
     this.method = method;
-    this.url = url;
+    this.url = parsed.final_url || url;
+    this.history = parsed.history || [];
     this.elapsed = elapsedMs;
     this._body = null;
     this._content = null;
