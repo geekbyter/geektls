@@ -4,6 +4,7 @@ package engine
 
 import (
 	"bufio"
+	"context"
 	"crypto/tls"
 	"fmt"
 	"net"
@@ -283,9 +284,18 @@ func (s *Session) dialViaProxy(d *net.Dialer, proxySpec, targetAddr string, dead
 				InsecureSkipVerify: s.opts.InsecureSkipVerify,
 				RootCAs:            s.certs.rootPool(),
 			})
+			if !deadline.IsZero() {
+				if err := conn.SetDeadline(deadline); err != nil {
+					conn.Close()
+					return nil, fmt.Errorf("engine: proxy tls deadline: %w", err)
+				}
+			}
 			if err := tconn.Handshake(); err != nil {
 				conn.Close()
 				return nil, fmt.Errorf("engine: tls to proxy %s: %w", proxyAddr, err)
+			}
+			if !deadline.IsZero() {
+				_ = conn.SetDeadline(time.Time{})
 			}
 			conn = tconn
 		}
@@ -309,6 +319,13 @@ func (s *Session) dialViaProxy(d *net.Dialer, proxySpec, targetAddr string, dead
 		dialer, err := proxy.SOCKS5("tcp", proxyAddr, auth, d)
 		if err != nil {
 			return nil, fmt.Errorf("engine: socks5 proxy: %w", err)
+		}
+		if !deadline.IsZero() {
+			if cd, ok := dialer.(proxy.ContextDialer); ok {
+				ctx, cancel := context.WithDeadline(context.Background(), deadline)
+				defer cancel()
+				return cd.DialContext(ctx, "tcp", target)
+			}
 		}
 		return dialer.Dial("tcp", target)
 

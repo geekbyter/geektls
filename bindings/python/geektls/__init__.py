@@ -36,8 +36,9 @@
 - `reason` 由状态码在本地映射（RFC 9110 短语），不是服务端原文。
 - `proxies` 是 dict 时按**目标 scheme** 选（`{"http": …, "https": …}`，`"all"` 兜底）；
   引擎一次仍只用一个代理 URL。
-- 不做（避免"看起来像"）：`files=` / multipart 上传、`history` / `links` /
-  `is_redirect`；`r.elapsed` 是 float 秒（不是 `timedelta`）。
+- `files=` / `Multipart` 已支持 `multipart/form-data` 上传（按字段/文件流式拼装）。
+- 不做（避免"看起来像"）：`history` / `links` / `is_redirect`；
+  `r.elapsed` 是 float 秒（不是 `timedelta`）。
 """
 
 from __future__ import annotations

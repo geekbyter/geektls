@@ -166,9 +166,9 @@ func (s *Session) doTCPLegacy(req *Request, u *url.URL, headers [][2]string) (*R
 					return resp, nil
 				}
 			}
-			// 死连接或 RoundTrip 失败：摘除并落新拨号
+			// 摘除不可再承接新请求的共享连接（可能是服务端刚发 GOAWAY 或流暂满）；
+			// 不直接强关 e.tc.uconn，以免误杀同一条 H2 连接上仍在读取响应体的并发流。
 			s.pool.removeH2(key, e)
-			e.tc.uconn.Close()
 		}
 		if e := s.pool.popH1(key); e != nil {
 			if e.br != nil && e.br.Buffered() > 0 {

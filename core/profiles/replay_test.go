@@ -71,6 +71,58 @@ func TestNormalizeForReplayPskPlaceholder(t *testing.T) {
 			t.Errorf("空 profile 不该产生告警：%+v", w)
 		}
 	})
+
+	t.Run("ClientHelloHex 回放解除 GREASE 静态冻结，手写 detail 保留字面值", func(t *testing.T) {
+		// 1) 手写 detail（无 ClientHelloHex）：字面 GREASE 原样保留
+		manual, err := Parse([]byte(`{"name":"m","tls":{"detail":{"legacy_version":"0x0303",
+			"ciphers":["0x2a2a","0x1301"],
+			"extensions":[
+				{"type":10666},
+				{"type":10,"groups":["0x3a3a","X25519"]},
+				{"type":43,"versions":["0x4a4a","0x0304","0x0303"]},
+				{"type":51,"key_shares":["0x5a5a","X25519"]},
+				{"type":41}
+			]}}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		NormalizeForReplay(manual)
+		if manual.TLS.Detail.Ciphers[0] != "0x2a2a" || manual.TLS.Detail.Extensions[0].GreaseRandom {
+			t.Errorf("手写 detail 不应改写字面 GREASE: ciphers=%v ext=%+v",
+				manual.TLS.Detail.Ciphers, manual.TLS.Detail.Extensions[0])
+		}
+
+		// 2) ClientHelloHex 入口：5 处 GREASE 均转为逐连接随机化
+		ch := &Profile{
+			TLS: &TLSProfile{
+				ClientHelloHex: "160301...",
+				Detail: &Detail{
+					LegacyVersion: "0x0303",
+					Ciphers:       []string{"0x2a2a", "0x1301"},
+					Extensions: []Extension{
+						{Type: 0x2a2a},
+						{Type: 10, Groups: []string{"0x3a3a", "0x001d"}},
+						{Type: 43, Versions: []string{"0x4a4a", "0x0304", "0x0303"}},
+						{Type: 51, KeyShares: []string{"0x5a5a", "0x001d"}},
+						{Type: 41},
+					},
+				},
+			},
+		}
+		NormalizeForReplay(ch)
+		d := ch.TLS.Detail
+		if d.Ciphers[0] != GreaseToken {
+			t.Errorf("cipher grease 未转占位: %v", d.Ciphers)
+		}
+		if !d.Extensions[0].GreaseRandom {
+			t.Error("GREASE 扩展未开启 GreaseRandom")
+		}
+		if d.Extensions[1].Groups[0] != GreaseToken ||
+			d.Extensions[2].Versions[0] != GreaseToken ||
+			d.Extensions[3].KeyShares[0] != GreaseToken {
+			t.Errorf("扩展内 GREASE 未转占位: %+v", d.Extensions)
+		}
+	})
 }
 
 func hasExt(p *Profile, typ uint16) bool { return countExt(p, typ) > 0 }

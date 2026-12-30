@@ -77,6 +77,14 @@ type Options struct {
 	// 数组整体替换）——从预设/抓包出发只改要改的字段（增删扩展、换 ALPN 等）。
 	// 在 identity/载荷兜底之前生效。
 	ProfilePatch json.RawMessage
+	// Protocols 允许的 HTTP 协议集合（"h1.1" / "h2" / "h3"）；空 = ["h1.1","h2"]。
+	Protocols []string
+	// H3 为 Protocols 的便捷写法：true = 在默认集合上追加 "h3"。
+	H3 *bool
+	// HeaderOrder 请求头顺序策略：preserve（默认）/ input / random。
+	HeaderOrder string
+	// IdentitySync 自带 UA 与预设不一致时是否校正客户端提示：auto（默认）/ off。
+	IdentitySync string
 	// RoundTripper 模式下重定向与 cookie 由 net/http.Client 管理，自动关闭 engine 侧。
 }
 
@@ -119,6 +127,10 @@ func engineOpts(o *Options, forRoundTripper bool) engine.SessionOptions {
 		out.IPVersion = o.IPVersion
 		out.Identity = o.Identity
 		out.ProfilePatch = o.ProfilePatch
+		out.Protocols = o.Protocols
+		out.H3 = o.H3
+		out.HeaderOrder = o.HeaderOrder
+		out.IdentitySync = o.IdentitySync
 	}
 	if forRoundTripper {
 		out.RedirectMax = -1 // 重定向交给 http.Client

@@ -46,7 +46,44 @@ func NormalizeForReplay(p *Profile) []Warning {
 		warnings = append(warnings, warnf("psk_removed",
 			"does not declare TLS 1.3 but carries pre_shared_key(41): removed (illegal ClientHello structure)"))
 	}
+
+	// 抓包回放（clienthello_hex / import_pcap）解析出的 GREASE 字段是抓包瞬间的
+	// 固定数值（如 0x2a2a）。重放时若不解除冻结，多连接间 GREASE 恒定不变会被
+	// 风控直接归一化识别。此处将 5 处 GREASE 标记为逐连接重随机化（不改变长度、
+	// 不改变扩展顺序、不影响 JA3/JA4；手写 detail 路径不受影响，保留字面值透传能力）。
+	if p.TLS.ClientHelloHex != "" {
+		rerandomizeReplayGrease(d)
+	}
 	return warnings
+}
+
+func rerandomizeReplayGrease(d *Detail) {
+	replaceGreaseTokens(d.Ciphers)
+	for i := range d.Extensions {
+		e := &d.Extensions[i]
+		if IsGrease(e.Type) {
+			e.GreaseRandom = true
+		}
+		switch e.Type {
+		case 10:
+			replaceGreaseTokens(e.Groups)
+		case 43:
+			replaceGreaseTokens(e.Versions)
+		case 51:
+			replaceGreaseTokens(e.KeyShares)
+		}
+	}
+}
+
+func replaceGreaseTokens(items []string) {
+	for i, s := range items {
+		if s == GreaseToken {
+			continue
+		}
+		if v, err := ParseHex16(s); err == nil && IsGrease(v) {
+			items[i] = GreaseToken
+		}
+	}
 }
 
 // declaresTLS13 判断该 detail 是否声明 TLS 1.3。

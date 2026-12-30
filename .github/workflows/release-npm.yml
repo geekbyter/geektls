@@ -59,10 +59,24 @@ jobs:
         include:
           - os: ubuntu-latest
             artifact: nodejs-lib-linux
+            goarch: amd64
+            ccarch: ""
+            libname: libgeektls.so
           - os: windows-latest
             artifact: nodejs-lib-windows
-          - os: macos-latest
+            goarch: amd64
+            ccarch: ""
+            libname: geektls.dll
+          - os: macos-14
             artifact: nodejs-lib-macos
+            goarch: arm64
+            ccarch: ""
+            libname: libgeektls.dylib
+          - os: macos-14
+            artifact: nodejs-lib-macos-x64
+            goarch: amd64
+            ccarch: "-arch x86_64"
+            libname: libgeektls-x64.dylib
     steps:
       - uses: actions/checkout@v4
         with:
@@ -85,18 +99,21 @@ jobs:
           Add-Content $env:GITHUB_PATH (Split-Path (Get-Command gcc).Source)
 
       - name: Build core (c-shared)
-        run: make build
+        shell: bash
+        run: |
+          set -eu
+          if [ -n "${{ matrix.ccarch }}" ]; then
+            mkdir -p build
+            ( cd core && GOARCH="${{ matrix.goarch }}" CGO_ENABLED=1 CC="clang ${{ matrix.ccarch }}" go build -buildmode=c-shared -trimpath -ldflags "-s -w" -o "../build/${{ matrix.libname }}" ./ffi )
+          else
+            make build
+          fi
 
       - name: Collect dynamic library
         shell: bash
         run: |
           set -eu
-          case "${{ runner.os }}" in
-            Linux)  lib=libgeektls.so ;;
-            macOS)  lib=libgeektls.dylib ;;
-            Windows) lib=geektls.dll ;;
-            *) echo "::error::未知平台"; exit 1 ;;
-          esac
+          lib="${{ matrix.libname }}"
           test -f "build/$lib" || { echo "::error::build/$lib 不存在（make build 失败？）"; exit 1; }
           mkdir -p out
           cp "build/$lib" "out/$lib"
@@ -149,9 +166,10 @@ jobs:
         shell: bash
         run: |
           set -eu
-          cp artifacts/nodejs-lib-linux/libgeektls.so    bindings/nodejs/
-          cp artifacts/nodejs-lib-macos/libgeektls.dylib bindings/nodejs/
-          cp artifacts/nodejs-lib-windows/geektls.dll    bindings/nodejs/
+          cp artifacts/nodejs-lib-linux/libgeektls.so          bindings/nodejs/
+          cp artifacts/nodejs-lib-macos/libgeektls.dylib       bindings/nodejs/
+          cp artifacts/nodejs-lib-macos-x64/libgeektls-x64.dylib bindings/nodejs/
+          cp artifacts/nodejs-lib-windows/geektls.dll          bindings/nodejs/
           cp LICENSE LICENSES.md bindings/nodejs/
           ls -la bindings/nodejs/
 
@@ -183,7 +201,7 @@ jobs:
           set -eu
           npm pack --dry-run > /tmp/pack.log 2>&1 || { cat /tmp/pack.log; exit 1; }
           cat /tmp/pack.log
-          for f in libgeektls.so libgeektls.dylib geektls.dll LICENSE LICENSES.md index.js index.d.ts package.json; do
+          for f in libgeektls.so libgeektls.dylib libgeektls-x64.dylib geektls.dll LICENSE LICENSES.md index.js index.d.ts package.json; do
             grep -q "$f" /tmp/pack.log || { echo "::error::包里缺 $f"; exit 1; }
           done
           echo "包内容自检通过"

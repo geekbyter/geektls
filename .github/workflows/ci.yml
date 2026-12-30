@@ -108,9 +108,12 @@ jobs:
 
       - name: core vet and test
         working-directory: core
+        shell: bash
         run: |
-          go vet ./...
-          go test ./... -timeout 15m
+          set -eu
+          pkgs=$(go list ./... | grep -v '/third_party/')
+          go vet $pkgs
+          go test $pkgs -timeout 15m
 
       # Go 绑定模块（发布物之一：bindings/golang/v* tag 即发布）此前游离在 CI 之外
       # （2026-10-14 走查发现 L-2）；该模块纯 Go、不依赖动态库，`go test` 秒级完成。

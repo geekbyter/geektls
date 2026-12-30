@@ -575,7 +575,7 @@ func parseExtension(extType uint16, data []byte, warnings *[]Warning) Extension 
 			}
 			e.KeyShares = append(e.KeyShares, fmt.Sprintf("0x%04x", g))
 		}
-	case 65037: // ECH：负载不透明，原样透传
+	case 65037: // ECH：负载不透明，原样透传（静态字节）
 		e.Data = hex.EncodeToString(data)
 	default:
 		// 未知类型与 GREASE 扩展（type 本身是 0x?a?a）：透传。

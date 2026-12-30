@@ -134,7 +134,8 @@ func (p *connPool) popH1(key string) *poolEntry {
 	return nil
 }
 
-// putH1 把读干净的 h1 连接放回空闲队列；池满/已关则直接关连接。
+// putH1 把读干净的 h1 连接放回空闲队列；池满/已关则直接关连接，
+// 同时顺手清理队列中已过期的空闲连接，防止跨多 origin 长会话积累死 FD。
 func (p *connPool) putH1(key string, e *poolEntry) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -142,13 +143,34 @@ func (p *connPool) putH1(key string, e *poolEntry) {
 		e.tc.uconn.Close()
 		return
 	}
+	now := time.Now()
+	p.evictExpiredH1Locked(now)
 	q := p.h1Idle[key]
 	if len(q) >= maxIdleH1PerKey {
 		e.tc.uconn.Close()
 		return
 	}
-	e.idleSince = time.Now()
+	e.idleSince = now
 	p.h1Idle[key] = append(q, e)
+}
+
+// evictExpiredH1Locked 清理所有已超过 h1IdleTimeout 的空闲 H1 连接（调用方持锁）。
+func (p *connPool) evictExpiredH1Locked(now time.Time) {
+	for k, q := range p.h1Idle {
+		kept := q[:0]
+		for _, item := range q {
+			if now.Sub(item.idleSince) > h1IdleTimeout {
+				item.tc.uconn.Close()
+				continue
+			}
+			kept = append(kept, item)
+		}
+		if len(kept) == 0 {
+			delete(p.h1Idle, k)
+		} else {
+			p.h1Idle[k] = kept
+		}
+	}
 }
 
 // drain 排空整个池（Session.Close）：h1 空闲连接与 h2 共享连接全部关闭。
