@@ -486,11 +486,30 @@ class ResponseBody extends Readable {
   }
 }
 
-/** 从 requests 风格 proxies（对象/字符串）里取出一个代理 URL。 */
-function pickProxy(proxies) {
+/** 从 requests 风格 proxies（对象/字符串）里按目标 scheme 取出一个代理 URL。 */
+function pickProxy(proxies, scheme) {
   if (!proxies) return undefined;
   if (typeof proxies === 'string') return proxies;
-  return proxies.https || proxies.http || proxies.all || Object.values(proxies)[0];
+  if (scheme) {
+    for (const k of [scheme, `${scheme}://`, 'all', 'all://']) {
+      if (proxies[k]) return proxies[k];
+    }
+    return undefined;
+  }
+  for (const k of ['all', 'all://', 'https', 'http', 'https://', 'http://']) {
+    if (proxies[k]) return proxies[k];
+  }
+  return Object.values(proxies).find(Boolean);
+}
+
+function isSchemeProxies(proxies) {
+  if (!proxies || typeof proxies !== 'object') return false;
+  return Object.keys(proxies).some((k) => k !== 'all' && k !== 'all://');
+}
+
+function urlScheme(u) {
+  const idx = typeof u === 'string' ? u.indexOf('://') : -1;
+  return idx > 0 ? u.slice(0, idx).toLowerCase() : '';
 }
 
 /**
@@ -674,8 +693,17 @@ class Session {
     this._session = 0n;
     try {
       const opts = { ...passthrough };
-      const proxyURL = proxy !== undefined ? proxy : pickProxy(proxies);
-      if (proxyURL !== undefined) opts.proxy = proxyURL;
+      this._proxies = null;
+      if (proxy !== undefined) {
+        opts.proxy = proxy;
+      } else if (proxies !== undefined) {
+        if (isSchemeProxies(proxies)) {
+          this._proxies = { ...proxies };
+        } else {
+          const proxyURL = pickProxy(proxies);
+          if (proxyURL !== undefined) opts.proxy = proxyURL;
+        }
+      }
       const envOn = proxyFromEnv !== undefined ? proxyFromEnv : trustEnv;
       if (envOn !== undefined) opts.proxy_from_env = !!envOn;
       if (timeoutMs !== undefined) opts.timeout_ms = timeoutMs;
@@ -788,7 +816,15 @@ class Session {
     else if (req.timeout !== undefined) payload.timeout_ms = Math.round(req.timeout * 1000);
     if (req.readTimeoutMs !== undefined) payload.read_timeout_ms = req.readTimeoutMs;
     else if (req.readTimeout !== undefined) payload.read_timeout_ms = Math.round(req.readTimeout * 1000);
-    if (req.proxy) payload.proxy = req.proxy;
+    if (req.proxy) {
+      payload.proxy = req.proxy;
+    } else if (req.proxies) {
+      const p = pickProxy(req.proxies, urlScheme(url));
+      if (p) payload.proxy = p;
+    } else if (this._proxies) {
+      const p = pickProxy(this._proxies, urlScheme(url));
+      if (p) payload.proxy = p;
+    }
     if (req.forceHttp3) payload.force_http3 = true;
     if (req.stream !== undefined) payload.stream = req.stream;
     if (req.autoDecompress !== undefined) payload.auto_decompress = req.autoDecompress;

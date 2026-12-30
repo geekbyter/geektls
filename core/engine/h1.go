@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/geekbyter/geektls/core/profiles"
 )
@@ -44,6 +45,10 @@ func (s *Session) doH1(e *poolEntry, req *Request, u *url.URL, headers [][2]stri
 	}
 	w.WriteString("\r\n")
 
+	if ms := s.requestTimeoutMs(req); ms > 0 {
+		_ = e.tc.uconn.SetDeadline(time.Now().Add(time.Duration(ms) * time.Millisecond))
+		defer e.tc.uconn.SetDeadline(time.Time{})
+	}
 	if _, err := io.WriteString(e.tc.uconn, w.String()); err != nil {
 		return nil, fmt.Errorf("engine: h1 write headers: %w", err)
 	}

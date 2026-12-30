@@ -80,7 +80,6 @@ func (s *Session) BeginUpload(req *Request) (*Upload, error) {
 				return s.beginH2Upload(e, req, u, headers), nil
 			}
 			s.pool.removeH2(key, e)
-			e.tc.uconn.Close()
 		}
 	}
 
@@ -116,11 +115,7 @@ func (s *Session) beginH2Upload(e *poolEntry, req *Request, u *url.URL, headers 
 			rc = &connClosingReader{ReadCloser: resp.Body, onClose: func() { e.tc.uconn.Close() }}
 		}
 		out := &Response{Status: resp.StatusCode, UsedProtocol: "h2", Body: rc, SelfCheck: e.tc.sc}
-		for name, vals := range resp.Header {
-			for _, v := range vals {
-				out.Headers = append(out.Headers, [2]string{name, v})
-			}
-		}
+		out.Headers = orderedOrFallback(headersFromOrdered(resp.HeaderOrder, resp.HeaderOrderValues), resp.Header)
 		up.resCh <- uploadResult{resp: out}
 	}()
 	return up
@@ -227,8 +222,8 @@ func (u *Upload) Finish() (*Response, error) {
 	} else {
 		out.Body = &h1Body{ReadCloser: resp.Body, entry: e, pool: u.s.pool, reuse: reuse}
 	}
+	out.Body = newTimeoutReader(out.Body, u.s.readTimeout(u.req))
 	u.s.applyDecompression(u.req, out)
 	u.s.absorbResponseMeta(u.u, out)
-	out.Body = newTimeoutReader(out.Body, u.s.readTimeout(u.req))
 	return out, nil
 }

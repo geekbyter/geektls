@@ -45,6 +45,8 @@ type Options struct {
 	// dial+TLS+响应头，body 慢速/挂死要靠它兜；触发时 Read 返回 engine.ErrReadTimeout。
 	ReadTimeoutMs      int
 	InsecureSkipVerify bool
+	// AutoDecompress 控制响应透明解压（gzip/deflate/br/zstd）；nil = 默认开启。
+	AutoDecompress *bool
 	// CABundle 是自持信任库：CA 文件路径、含 .pem/.crt/.cer 的目录、或内联 PEM
 	// 文本。空 = 用系统信任库。给了它就等于**替换**系统根（与 requests 的
 	// verify=<path> 语义一致），配错的 CA 会在建会话时报错而不是静默忽略。
@@ -118,6 +120,7 @@ func engineOpts(o *Options, forRoundTripper bool) engine.SessionOptions {
 		out.TimeoutMs = o.TimeoutMs
 		out.ReadTimeoutMs = o.ReadTimeoutMs
 		out.InsecureSkipVerify = o.InsecureSkipVerify
+		out.AutoDecompress = o.AutoDecompress
 		out.CaBundle = o.CABundle
 		out.ClientCert = o.ClientCert
 		out.ClientKey = o.ClientKey

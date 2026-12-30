@@ -118,6 +118,14 @@ func (s *Session) doSingle(req *Request) (*Response, error) {
 	return resp, nil
 }
 
+// requestTimeoutMs 返回本次请求的整体超时（毫秒；请求级覆盖会话级）。
+func (s *Session) requestTimeoutMs(req *Request) int {
+	if req != nil && req.TimeoutMs > 0 {
+		return req.TimeoutMs
+	}
+	return s.opts.TimeoutMs
+}
+
 // readTimeout 取本次请求的 body 读取超时（请求级覆盖会话级；都没设则 0 = 不限）。
 func (s *Session) readTimeout(req *Request) time.Duration {
 	ms := s.opts.ReadTimeoutMs
