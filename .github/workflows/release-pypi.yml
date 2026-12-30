@@ -197,8 +197,13 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          choco install mingw -y --no-progress
+          set -euo pipefail
+          if ! command -v gcc >/dev/null 2>&1; then
+            choco install mingw -y --no-progress
+            export PATH="/c/ProgramData/mingw64/mingw64/bin:$PATH"
+          fi
           echo "C:/ProgramData/mingw64/mingw64/bin" >> "$GITHUB_PATH"
+          export CGO_ENABLED=1
           echo "CGO_ENABLED=1" >> "$GITHUB_ENV"
           mkdir -p build
           cd core && go build -buildmode=c-shared -trimpath -ldflags "-s -w" -o ../build/geektls.dll ./ffi

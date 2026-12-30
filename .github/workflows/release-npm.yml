@@ -93,18 +93,31 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          choco install -y --no-progress make mingw
-          Import-Module $env:ChocolateyInstall\helpers\chocolateyProfile.psm1
-          Update-SessionEnvironment
-          Add-Content $env:GITHUB_PATH (Split-Path (Get-Command gcc).Source)
+          if (-not (Get-Command gcc -ErrorAction SilentlyContinue) -or -not (Get-Command make -ErrorAction SilentlyContinue)) {
+            choco install -y --no-progress make mingw
+            Import-Module $env:ChocolateyInstall\helpers\chocolateyProfile.psm1
+            Update-SessionEnvironment
+          }
+          $gcc = Get-Command gcc -ErrorAction SilentlyContinue
+          if ($gcc) {
+            Add-Content $env:GITHUB_PATH (Split-Path $gcc.Source)
+          }
 
       - name: Build core (c-shared)
         shell: bash
+        env:
+          GOOS: ${{ runner.os == 'macOS' && 'darwin' || (runner.os == 'Windows' && 'windows' || 'linux') }}
+          GOARCH: ${{ matrix.goarch }}
+          CC: ${{ runner.os == 'macOS' && 'clang' || 'gcc' }}
+          CGO_CFLAGS: ${{ matrix.ccarch }}
+          CGO_LDFLAGS: ${{ matrix.ccarch }}
+          CGO_ENABLED: "1"
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
         run: |
           set -eu
           if [ -n "${{ matrix.ccarch }}" ]; then
             mkdir -p build
-            ( cd core && GOARCH="${{ matrix.goarch }}" CGO_ENABLED=1 CC="clang ${{ matrix.ccarch }}" go build -buildmode=c-shared -trimpath -ldflags "-s -w" -o "../build/${{ matrix.libname }}" ./ffi )
+            ( cd core && go build -buildmode=c-shared -trimpath -ldflags "-s -w" -o "../build/${{ matrix.libname }}" ./ffi )
           else
             make build
           fi

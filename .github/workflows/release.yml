@@ -36,9 +36,11 @@ permissions:
 
 jobs:
   prepare:
-    name: bump & tag
+    name: bump & push main
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
     steps:
       - uses: actions/checkout@v4
 
@@ -86,7 +88,8 @@ jobs:
           echo "== CHANGELOG 顶部 =="
           head -8 CHANGELOG.md
 
-      - name: 提交 + 推送 + 打 tag
+      - name: 提交 + 推送 main（暂不打 tag，待发布全绿后由 finalize 统一打）
+        id: commit
         shell: bash
         env:
           V: ${{ inputs.version }}
@@ -96,33 +99,14 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           # 防御：若四处版本源已提前同步且 CHANGELOG 归并无差异，工作区可能无变化
-          #（此时 `git commit` 会以"nothing to commit"失败并中断发布）——跳过提交、
-          # 直接进入打 tag 环节；有变化则照常提交推送。
+          #（此时 `git commit` 会以"nothing to commit"失败并中断发布）——跳过提交。
           if git diff --cached --quiet; then
-            echo "工作区无变化（版本源已提前同步）——跳过提交，直接打 tag"
+            echo "工作区无变化（版本源已提前同步）——跳过提交"
           else
             git commit -m "release: v$V（四处版本源 + CHANGELOG 归并）"
             git push origin HEAD:main
           fi
-
-          # ⚠️ `git tag` 一次只能建**一个** tag——写成多参数会 `fatal: too many
-          # arguments`（2026-10-09 首次发布踩坑：push 已成功、tag 全没建）。
-          for t in "v$V" "core/v$V" "bindings/golang/v$V" "npm/v$V"; do
-            git tag "$t"
-          done
-          # --atomic：四个 tag 要么全推、要么全不推（避免半推状态卡住重跑）。
-          git push origin --atomic "v$V" "core/v$V" "bindings/golang/v$V" "npm/v$V"
-          echo "tag 已推送：v$V / core/v$V / bindings/golang/v$V / npm/v$V"
-
-      - name: 建 GitHub Release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          V: ${{ inputs.version }}
-        run: |
-          gh release create "v$V" \
-            --title "v$V" \
-            --notes "版本 $V。发布物：PyPI \`pip install geektls==$V\`；npm \`npm install geektls@$V\`；Go module \`go get github.com/geekbyter/geektls/core@v$V\`。详见 CHANGELOG.md。"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   # 发布前验证（原 ci.yml 的 smoke 迁到这里）：三平台 c-shared 构建 + 三语言冒烟。
   # 它是"发布门槛"，不是每次 push 的日常测试——日常测试在 ci.yml。
@@ -138,7 +122,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: main   # 拿 prepare 推送后的最新（bump 过的）代码
+          ref: ${{ needs.prepare.outputs.sha }}
 
       - uses: actions/setup-go@v5
         with:
@@ -156,10 +140,15 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          choco install -y --no-progress make mingw
-          Import-Module $env:ChocolateyInstall\helpers\chocolateyProfile.psm1
-          Update-SessionEnvironment
-          Add-Content $env:GITHUB_PATH (Split-Path (Get-Command gcc).Source)
+          if (-not (Get-Command gcc -ErrorAction SilentlyContinue) -or -not (Get-Command make -ErrorAction SilentlyContinue)) {
+            choco install -y --no-progress make mingw
+            Import-Module $env:ChocolateyInstall\helpers\chocolateyProfile.psm1
+            Update-SessionEnvironment
+          }
+          $gcc = Get-Command gcc -ErrorAction SilentlyContinue
+          if ($gcc) {
+            Add-Content $env:GITHUB_PATH (Split-Path $gcc.Source)
+          }
 
       - name: Install Node binding deps
         working-directory: bindings/nodejs
@@ -189,16 +178,53 @@ jobs:
     needs: [prepare, smoke]
     uses: ./.github/workflows/release-pypi.yml
     with:
-      ref: main
+      ref: ${{ needs.prepare.outputs.sha }}
     secrets: inherit
 
-  # npm：3 平台动态库 + 发布（复用原 release-npm.yml）
+  # npm：4 平台动态库 + 发布（复用原 release-npm.yml）
   npm:
     name: publish npm
     needs: [prepare, smoke]
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/release-npm.yml
     with:
-      ref: main
+      ref: ${{ needs.prepare.outputs.sha }}
       version: ${{ inputs.version }}
       publish: 'true'
     secrets: inherit
+
+  # 只有当 smoke、PyPI、npm 全部成功后，才原子打 tag 并建 Release，
+  # 避免半途失败后重跑时被“远端已存在 tag”卡死。
+  finalize:
+    name: tag & GitHub Release
+    needs: [prepare, smoke, pypi, npm]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+
+      - name: 打并原子推送四个 tag
+        shell: bash
+        env:
+          V: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          for t in "v$V" "core/v$V" "bindings/golang/v$V" "npm/v$V"; do
+            git tag "$t"
+          done
+          git push origin --atomic "v$V" "core/v$V" "bindings/golang/v$V" "npm/v$V"
+          echo "tag 已推送：v$V / core/v$V / bindings/golang/v$V / npm/v$V"
+
+      - name: 建 GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          V: ${{ inputs.version }}
+        run: |
+          gh release create "v$V" \
+            --title "v$V" \
+            --notes "版本 $V。发布物：PyPI \`pip install geektls==$V\`；npm \`npm install geektls@$V\`；Go module \`go get github.com/geekbyter/geektls/core@v$V\`。详见 CHANGELOG.md。"
