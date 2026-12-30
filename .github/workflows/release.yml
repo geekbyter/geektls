@@ -117,10 +117,10 @@ jobs:
       ref: ${{ needs.prepare.outputs.sha }}
     secrets: inherit
 
-  # npm：4 平台动态库 + 发布（复用原 release-npm.yml）
+  # npm：先等 PyPI 释放 macOS runner 并发槽，再运行 1 台 macOS 完成双架构构建并发布
   npm:
     name: publish npm
-    needs: prepare
+    needs: [prepare, pypi]
     permissions:
       contents: read
       id-token: write

@@ -280,6 +280,7 @@ jobs:
           ref: ${{ inputs.ref || github.ref }}
       - uses: actions/download-artifact@v4
         with:
+          pattern: wheel-*
           merge-multiple: true
           path: dist
 

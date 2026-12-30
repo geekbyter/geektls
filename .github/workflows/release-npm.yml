@@ -72,11 +72,6 @@ jobs:
             goarch: arm64
             ccarch: ""
             libname: libgeektls.dylib
-          - os: macos-latest
-            artifact: nodejs-lib-macos-x64
-            goarch: amd64
-            ccarch: "-arch x86_64"
-            libname: libgeektls-x64.dylib
     steps:
       - uses: actions/checkout@v4
         with:
@@ -105,31 +100,25 @@ jobs:
 
       - name: Build core (c-shared)
         shell: bash
-        env:
-          GOOS: ${{ runner.os == 'macOS' && 'darwin' || (runner.os == 'Windows' && 'windows' || 'linux') }}
-          GOARCH: ${{ matrix.goarch }}
-          CC: ${{ runner.os == 'macOS' && 'clang' || 'gcc' }}
-          CGO_CFLAGS: ${{ matrix.ccarch }}
-          CGO_LDFLAGS: ${{ matrix.ccarch }}
-          CGO_ENABLED: "1"
-          MACOSX_DEPLOYMENT_TARGET: "11.0"
         run: |
           set -eu
-          if [ -n "${{ matrix.ccarch }}" ]; then
-            mkdir -p build
-            ( cd core && go build -buildmode=c-shared -trimpath -ldflags "-s -w" -o "../build/${{ matrix.libname }}" ./ffi )
-          else
-            make build
+          make build
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            ( cd core && GOOS=darwin GOARCH=amd64 CC=clang CGO_CFLAGS="-arch x86_64" CGO_LDFLAGS="-arch x86_64" CGO_ENABLED=1 MACOSX_DEPLOYMENT_TARGET="11.0" go build -buildmode=c-shared -trimpath -ldflags "-s -w" -o ../build/libgeektls-x64.dylib ./ffi )
           fi
 
       - name: Collect dynamic library
         shell: bash
         run: |
           set -eu
+          mkdir -p out
           lib="${{ matrix.libname }}"
           test -f "build/$lib" || { echo "::error::build/$lib 不存在（make build 失败？）"; exit 1; }
-          mkdir -p out
           cp "build/$lib" "out/$lib"
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            test -f "build/libgeektls-x64.dylib" || { echo "::error::build/libgeektls-x64.dylib 不存在"; exit 1; }
+            cp "build/libgeektls-x64.dylib" "out/libgeektls-x64.dylib"
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
@@ -181,7 +170,7 @@ jobs:
           set -eu
           cp artifacts/nodejs-lib-linux/libgeektls.so          bindings/nodejs/
           cp artifacts/nodejs-lib-macos/libgeektls.dylib       bindings/nodejs/
-          cp artifacts/nodejs-lib-macos-x64/libgeektls-x64.dylib bindings/nodejs/
+          cp artifacts/nodejs-lib-macos/libgeektls-x64.dylib   bindings/nodejs/
           cp artifacts/nodejs-lib-windows/geektls.dll          bindings/nodejs/
           cp LICENSE LICENSES.md bindings/nodejs/
           ls -la bindings/nodejs/
