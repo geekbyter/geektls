@@ -3,6 +3,25 @@
 本项目遵循语义化版本（版本号规则与"四处单一事实源"见 [docs/versioning.md](docs/versioning.md)）。
 更早的发布过程记录见 [docs/plans/2026-09-28-pypi-release-plan.md](docs/plans/2026-09-28-pypi-release-plan.md) §8.5/§8.6。
 
+## 0.2.4（2026-12-30）
+
+### 新增
+
+- **重定向最终 URL 与跳转链透传**：`engine.Response` 新增 `FinalURL` 与 `History`（每跳 `status` / `url` / `location`），经 `gtls_response_info` 透传至 Python / Node.js 绑定，调用方可直接读取重定向后的真实 `r.url` 与 `r.history`。
+- **Python `AsyncSession` 并发线程池可扩展**：新增 `max_workers` 参数（默认 64）与专属 `ThreadPoolExecutor`，突破默认小线程池对高并发协程的吞吐限制。
+- **迁移速查指南与 npm Intel Mac 构建**：新增 [docs/migration-from-curl-cffi.md](docs/migration-from-curl-cffi.md)；`release-npm.yml` 补齐 `darwin/x64`（`libgeektls-x64.dylib`）交叉编译矩阵。
+- **Go 绑定对齐会话选项**：`bindings/golang.Options` 补齐 `Protocols`、`H3`、`HeaderOrder`、`IdentitySync` 与 `AutoDecompress`。
+
+### 修复
+
+- **Python 退出 `with Session()` 后读响应体崩溃**：在 `Session.close()` 排空连接池前，自动预读尚未消费的非流式响应体，消除在 HTTPS + 代理场景下离开 `with` 块访问 `r.content`/`r.text` 触发的 `use of closed network connection`；同步修复 `Response.iter_content` 错误归因优先查询 `gtls_error_of`。
+- **Python / Node.js 代理按 scheme 严格隔离**：修复 `proxies={"https": "..."}` 时 `http://` 请求误用 `https` 代理的问题。
+- **H2 连接池防误杀在途并发流**：`doTCPLegacy` 与 `BeginUpload` 在共享 H2 连接不可再承接新流时仅从池中摘除，不再强关底层 socket 掐断同连接上的并发响应读取。
+- **抓包回放 GREASE 解除静态冻结**：`NormalizeForReplay` 对 `clienthello_hex` / `import_pcap` 还原的 5 处 GREASE 自动开启逐连接重随机化（不破坏手写 `detail` 的字面透传语义）。
+- **代理与流式上传超时/头序完善**：`https://` 代理 TLS 握手与 `socks5`/`socks5h` 拨号补齐 `deadline` 约束；`doH1` 写请求与读响应头挂上 `TimeoutMs` 硬超时；H1 流式上传 `Finish()` 修正 `newTimeoutReader` 与解压层包裹顺序，H2 流式上传保留服务端响应头原始顺序。
+- **H3 控制流 GREASE 帧随机化**：`generateGREASEFrameType` 改为基于 `crypto/rand` 生成逐连接随机 GREASE 帧类型（符合 RFC 9114 §7.2.8）。
+- **CI 稳定性与内存优化**：`ci.yml` 的 `core vet and test` 排除上游 `third_party` 干扰；`connPool.putH1` 顺手清理过期空闲连接防止长会话 FD 膨胀；`header_order="random"` 改用无锁 `math/rand/v2`。
+
 ## 0.2.3（2026-12-29）
 
 > 以下为相对线上 0.2.2 的改动，计划随 0.2.3 发布。
