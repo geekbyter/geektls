@@ -27,6 +27,10 @@ on:
         description: '手动触发时是否真的 publish（默认 false = 只组包自检）'
         required: false
         default: 'false'
+      reuse_pypi_macos:
+        description: '跳过 macOS runner 排队，直接从 PyPI 同版本 wheel 提取 dylib（PyPI 已发布时可用）'
+        required: false
+        default: 'false'
   workflow_call:
     inputs:
       ref:
@@ -60,18 +64,11 @@ jobs:
           - os: ubuntu-latest
             artifact: nodejs-lib-linux
             goarch: amd64
-            ccarch: ""
             libname: libgeektls.so
           - os: windows-latest
             artifact: nodejs-lib-windows
             goarch: amd64
-            ccarch: ""
             libname: geektls.dll
-          - os: macos-latest
-            artifact: nodejs-lib-macos
-            goarch: arm64
-            ccarch: ""
-            libname: libgeektls.dylib
     steps:
       - uses: actions/checkout@v4
         with:
@@ -82,8 +79,6 @@ jobs:
           go-version: '1.27'
           cache-dependency-path: core/go.sum
 
-      # c-shared 在 Windows 上需要 gcc + make（与 ci.yml / oracle-nightly 的
-      # crosslang job 同一套；windows runner 不预装 make）。
       - name: Install toolchain (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -100,12 +95,7 @@ jobs:
 
       - name: Build core (c-shared)
         shell: bash
-        run: |
-          set -eu
-          make build
-          if [ "${{ runner.os }}" = "macOS" ]; then
-            ( cd core && GOOS=darwin GOARCH=amd64 CC=clang CGO_CFLAGS="-arch x86_64" CGO_LDFLAGS="-arch x86_64" CGO_ENABLED=1 MACOSX_DEPLOYMENT_TARGET="11.0" go build -buildmode=c-shared -trimpath -ldflags "-s -w" -o ../build/libgeektls-x64.dylib ./ffi )
-          fi
+        run: make build
 
       - name: Collect dynamic library
         shell: bash
@@ -113,12 +103,8 @@ jobs:
           set -eu
           mkdir -p out
           lib="${{ matrix.libname }}"
-          test -f "build/$lib" || { echo "::error::build/$lib 不存在（make build 失败？）"; exit 1; }
+          test -f "build/$lib" || { echo "::error::build/$lib 不存在"; exit 1; }
           cp "build/$lib" "out/$lib"
-          if [ "${{ runner.os }}" = "macOS" ]; then
-            test -f "build/libgeektls-x64.dylib" || { echo "::error::build/libgeektls-x64.dylib 不存在"; exit 1; }
-            cp "build/libgeektls-x64.dylib" "out/libgeektls-x64.dylib"
-          fi
 
       - uses: actions/upload-artifact@v4
         with:
@@ -126,9 +112,46 @@ jobs:
           path: out/
           if-no-files-found: error
 
+  build-macos:
+    name: build (macos-latest)
+    if: ${{ inputs.reuse_pypi_macos != 'true' }}
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+          cache-dependency-path: core/go.sum
+
+      - name: Build core (c-shared arm64 + x64)
+        shell: bash
+        run: |
+          set -eu
+          make build
+          ( cd core && GOOS=darwin GOARCH=amd64 CC=clang CGO_CFLAGS="-arch x86_64" CGO_LDFLAGS="-arch x86_64" CGO_ENABLED=1 MACOSX_DEPLOYMENT_TARGET="11.0" go build -buildmode=c-shared -trimpath -ldflags "-s -w" -o ../build/libgeektls-x64.dylib ./ffi )
+
+      - name: Collect dynamic library
+        shell: bash
+        run: |
+          set -eu
+          mkdir -p out
+          cp build/libgeektls.dylib out/libgeektls.dylib
+          cp build/libgeektls-x64.dylib out/libgeektls-x64.dylib
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nodejs-lib-macos
+          path: out/
+          if-no-files-found: error
+
   publish:
     name: assemble & publish
-    needs: build
+    needs: [build, build-macos]
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -169,9 +192,35 @@ jobs:
         run: |
           set -eu
           cp artifacts/nodejs-lib-linux/libgeektls.so          bindings/nodejs/
-          cp artifacts/nodejs-lib-macos/libgeektls.dylib       bindings/nodejs/
-          cp artifacts/nodejs-lib-macos/libgeektls-x64.dylib   bindings/nodejs/
           cp artifacts/nodejs-lib-windows/geektls.dll          bindings/nodejs/
+          if [ -f artifacts/nodejs-lib-macos/libgeektls.dylib ]; then
+            cp artifacts/nodejs-lib-macos/libgeektls.dylib     bindings/nodejs/
+            cp artifacts/nodejs-lib-macos/libgeektls-x64.dylib bindings/nodejs/
+          elif [ "${{ inputs.reuse_pypi_macos }}" = "true" ]; then
+            VER=$(node -p "require('./bindings/nodejs/package.json').version")
+            echo "从 PyPI geektls==$VER 提取 macOS arm64 / x86_64 动态库..."
+            python3 - "$VER" <<'PY'
+          import json, sys, urllib.request, zipfile, io
+          ver = sys.argv[1]
+          data = json.loads(urllib.request.urlopen(f"https://pypi.org/pypi/geektls/{ver}/json").read())
+          targets = {
+              "macosx_11_0_arm64.whl": "bindings/nodejs/libgeektls.dylib",
+              "macosx_11_0_x86_64.whl": "bindings/nodejs/libgeektls-x64.dylib",
+          }
+          for item in data["urls"]:
+              fn = item["filename"]
+              for suffix, out_path in targets.items():
+                  if fn.endswith(suffix):
+                      raw = urllib.request.urlopen(item["url"]).read()
+                      with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                          with open(out_path, "wb") as f:
+                              f.write(zf.read("geektls/libgeektls.dylib"))
+                      print("extracted", fn, "->", out_path)
+          PY
+          else
+            echo "::error::缺少 macOS 动态库产物"
+            exit 1
+          fi
           cp LICENSE LICENSES.md bindings/nodejs/
           ls -la bindings/nodejs/
 
